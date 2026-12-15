@@ -7,7 +7,7 @@ Run from the project root:
     python test_cover_letter.py
 
 What this script does:
-  1. Fetches eligible jobs from the DB (status='New', retry_count < 3)
+  1. Fetches eligible jobs from the DB (status='Saved', retry_count < 3)
   2. Takes the first 3 (or fewer if fewer exist)
   3. Generates a cover letter for each job using a hardcoded sample resume
   4. Prints each cover letter with a clear separator, plus a word-count summary
@@ -16,6 +16,8 @@ What this script does:
 
 import os
 import sys
+
+from groq import GroqError
 
 # Ensure the project root is on the path so sibling packages (lib/, config/) import cleanly
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -118,9 +120,9 @@ def main() -> None:
     all_jobs = get_eligible_jobs()
 
     if not all_jobs:
-        print("No eligible jobs found in the database (status='New', retry_count < 3).")
-        print("Seed some jobs first via main.py or migrate_excel.py.")
-        return
+        print("No eligible jobs found in the database (status='Saved', retry_count < 3).")
+        print("Save jobs in the dashboard before running this check.")
+        sys.exit(1)
 
     jobs = all_jobs[:3]
     print(
@@ -145,7 +147,7 @@ def main() -> None:
             print(f"  {exc}")
             word_counts.append((label, -1))
 
-        except Exception as exc:
+        except (GroqError, ValueError) as exc:
             print(f"\n[ERROR] Unexpected error for job {i} ({label}):")
             print(f"  {type(exc).__name__}: {exc}")
             word_counts.append((label, -1))
@@ -161,7 +163,8 @@ def main() -> None:
         else:
             print(f"  [  FAILED ]  ---        —  {label}")
     print(SEPARATOR)
-    print()
+    if any(wc < 0 or wc >= 300 for _, wc in word_counts):
+        sys.exit(1)
 
 
 if __name__ == "__main__":

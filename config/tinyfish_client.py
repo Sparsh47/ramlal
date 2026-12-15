@@ -1,18 +1,18 @@
+import html
 import os
 import re
-import html
-import requests
+import time
+from functools import lru_cache
+from urllib.parse import urlsplit
+
 import html2text
+import requests
 import trafilatura
 from dotenv import load_dotenv
 
 load_dotenv()
 
 TINYFISH_API_KEY = os.getenv("TINYFISH_API_KEY")
-
-# ── Search targets ────────────────────────────────────────────────────────────
-# Ashby removed: their pages are fully JS-gated (returns 46 chars) with no public API.
-# Greenhouse & Lever have open public APIs, so they're the best sources.
 JOB_SITES = [
     "site:linkedin.com/jobs/view",
     "site:jobs.lever.co",
@@ -20,50 +20,55 @@ JOB_SITES = [
     "site:wellfound.com/jobs",
 ]
 
-ATS_PATTERNS = [
-    r'linkedin\.com/jobs/view/\d+',
-    r'wellfound\.com/jobs/\d+',
-    r'boards\.greenhouse\.io/.+/jobs/\d+',
-    r'jobs\.lever\.co/.+/[0-9a-f-]{36}',
-]
-
-# Suffixes that point to SPA application forms, not the job description
-_BAD_SUFFIXES = ('/application', '/apply', '/referral', '/share')
-
-# Browser-like headers for direct scraping (LinkedIn, Wellfound)
-_HEADERS = {
-    "User-Agent": (
-        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
-        "AppleWebKit/537.36 (KHTML, like Gecko) "
-        "Chrome/124.0.0.0 Safari/537.36"
-    ),
-    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-    "Accept-Language": "en-US,en;q=0.9",
+_LISTING_PATHS = {
+    "www.linkedin.com": r"/jobs/view/(?:[^/]+-)?(\d+)",
+    "wellfound.com": r"/jobs/\d+(?:-[^/]+)?",
+    "boards.greenhouse.io": r"/[\w.-]+/jobs/\d+",
+    "jobs.lever.co": r"/[\w.-]+/[0-9a-fA-F-]{36}",
 }
-
-# Per-run cache: company slug → list of Lever postings (avoid re-fetching same company)
-_lever_cache: dict[str, list] = {}
 
 
 def normalize_url(url: str) -> str:
-    """Strip non-listing suffixes and query params that point to SPA forms."""
-    # Strip query strings from Lever URLs (e.g. ?lever-source=Indeed)
-    if 'lever.co' in url and '?' in url:
-        url = url.split('?')[0]
-    for suffix in _BAD_SUFFIXES:
-        if url.endswith(suffix):
-            url = url[:-len(suffix)]
-    return url
+    """Canonical listing key across tracking URLs, board aliases and apply links."""
+    if not isinstance(url, str):
+        return ""
+    try:
+        parts = urlsplit(url.strip())
+        host = parts.hostname or ""
+    except ValueError:
+        return ""
+    if parts.scheme not in {"http", "https"} or not host or parts.username is not None:
+        return ""
+    if host == "linkedin.com" or re.fullmatch(r"[a-z]{2}\.linkedin\.com", host):
+        host = "www.linkedin.com"
+    if host == "job-boards.greenhouse.io":
+        host = "boards.greenhouse.io"
+    if host not in _LISTING_PATHS:
+        return url.strip()
+    path = re.sub(r"/(?:application|apply|referral|share)$", "", parts.path.rstrip("/"))
+    if host == "www.linkedin.com":
+        listing = re.fullmatch(_LISTING_PATHS[host], path)
+        if listing:
+            path = f"/jobs/view/{listing[1]}"
+    return f"https://{host}{path}"
 
 
 def is_individual_listing(url: str) -> bool:
-    return any(re.search(p, url) for p in ATS_PATTERNS)
+    parts = urlsplit(normalize_url(url))
+    path_pattern = _LISTING_PATHS.get(parts.hostname or "")
+    return bool(path_pattern and re.fullmatch(path_pattern, parts.path))
+
+
+def _text(value) -> str:
+    return value.strip() if isinstance(value, str) else ""
 
 
 def search_jobs(query: str, num_results: int = 5) -> list[dict]:
-    all_results = []
-    seen_urls = set()
-
+    if not TINYFISH_API_KEY:
+        raise RuntimeError("Set TINYFISH_API_KEY to use TinyFish search")
+    results = {}
+    completed = 0
+    error = "No search sources"
     for site in JOB_SITES:
         try:
             response = requests.get(
@@ -71,129 +76,137 @@ def search_jobs(query: str, num_results: int = 5) -> list[dict]:
                 headers={"X-API-Key": TINYFISH_API_KEY},
                 params={"query": f"{query} {site}", "num_results": num_results},
                 timeout=15,
+                allow_redirects=False,
             )
-        except requests.exceptions.RequestException:
+            if response.status_code in {401, 403, 429}:
+                error = f"TinyFish returned HTTP {response.status_code}"
+                break
+            response.raise_for_status()
+            data = response.json()
+            if not isinstance(data, dict) or not isinstance(data.get("results"), list):
+                raise TypeError("Malformed TinyFish response")
+            completed += 1
+        except (requests.RequestException, TypeError, ValueError) as exc:
+            error = f"TinyFish search failed ({type(exc).__name__})"
             continue
-
-        if response.status_code == 429:
-            break
-        if not response.ok:
-            continue
-
-        for r in response.json().get("results", []):
-            url = normalize_url(r.get("url", ""))
-            if url not in seen_urls and is_individual_listing(url):
-                seen_urls.add(url)
-                all_results.append({
-                    "title": r.get("title"),
-                    "url": url,
-                    "snippet": r.get("snippet"),
-                })
-
-    return all_results
+        for item in data["results"]:
+            if not isinstance(item, dict):
+                continue
+            url = normalize_url(item.get("url") or "")
+            if url in results or not is_individual_listing(url):
+                continue
+            results[url] = {
+                "title": _text(item.get("title")),
+                "url": url,
+                "snippet": _text(item.get("snippet")),
+            }
+    if not completed:
+        raise RuntimeError(error)
+    return list(results.values())
 
 
-# ── Platform-native fetchers ──────────────────────────────────────────────────
+@lru_cache(maxsize=64)
+def _lever_postings(company: str, cache_window: int) -> dict:
+    """Reuse board results within a 15-minute window, bounded across daily runs."""
+    response = requests.get(
+        f"https://api.lever.co/v0/postings/{company}",
+        params={"mode": "json"},
+        timeout=12,
+    )
+    response.raise_for_status()
+    data = response.json()
+    if not isinstance(data, list):
+        raise TypeError("Malformed Lever postings")
+    return {
+        job["id"]: job for job in data if isinstance(job, dict) and _text(job.get("id"))
+    }
+
 
 def _fetch_lever(url: str) -> str:
-    """
-    Use Lever's public postings API.
-    URL: https://jobs.lever.co/{company}/{uuid}
-    API: https://api.lever.co/v0/postings/{company} → find by id
-    """
-    match = re.search(r'lever\.co/([^/?#]+)/([0-9a-f-]{36})', url)
-    if not match:
-        raise Exception("Could not parse Lever URL")
-    company, job_id = match.groups()
-
-    # Cache per company to avoid redundant API calls
-    if company not in _lever_cache:
-        r = requests.get(
-            f"https://api.lever.co/v0/postings/{company}",
-            timeout=12,
-        )
-        r.raise_for_status()
-        _lever_cache[company] = r.json()
-
-    job = next((j for j in _lever_cache[company] if j.get("id") == job_id), None)
+    _, company, job_id = urlsplit(url).path.split("/")
+    job = _lever_postings(company, int(time.monotonic() // 900)).get(job_id)
     if not job:
-        raise Exception(f"Job {job_id} not found in {company} listings (may be expired)")
-
-    h = html2text.html2text
+        return ""
     parts = [
-        job.get("text", ""),
-        h(job.get("descriptionPlain") or job.get("description") or ""),
-        h(job.get("additionalPlain") or job.get("additional") or ""),
+        _text(job.get("text")),
+        _text(job.get("descriptionPlain"))
+        or html2text.html2text(_text(job.get("description"))),
     ]
-    return "\n\n".join(p for p in parts if p.strip())
+    if isinstance(job.get("lists"), list):
+        for section in job["lists"]:
+            if isinstance(section, dict):
+                parts.append(_text(section.get("text")))
+                parts.append(html2text.html2text(_text(section.get("content"))))
+    parts.append(
+        _text(job.get("additionalPlain"))
+        or html2text.html2text(_text(job.get("additional")))
+    )
+    return "\n\n".join(part for part in parts if part.strip())
 
 
 def _fetch_greenhouse(url: str) -> str:
-    """
-    Use Greenhouse's public boards API.
-    URL: https://boards.greenhouse.io/{company}/jobs/{id}
-    API: https://boards-api.greenhouse.io/v1/boards/{company}/jobs/{id}
-    """
-    match = re.search(r'boards\.greenhouse\.io/([^/?#]+)/jobs/(\d+)', url)
-    if not match:
-        raise Exception("Could not parse Greenhouse URL")
-    company, job_id = match.groups()
-
-    r = requests.get(
+    _, company, _, job_id = urlsplit(url).path.split("/")
+    response = requests.get(
         f"https://boards-api.greenhouse.io/v1/boards/{company}/jobs/{job_id}",
         timeout=12,
     )
-    r.raise_for_status()
-    data = r.json()
-
-    h = html2text.html2text
-    location = data.get("location", {}).get("name", "")
+    response.raise_for_status()
+    data = response.json()
+    if not isinstance(data, dict):
+        return ""
+    location = data.get("location")
     parts = [
-        data.get("title", ""),
-        location,
-        h(data.get("content") or ""),
+        _text(data.get("title")),
+        _text(location.get("name")) if isinstance(location, dict) else "",
+        html2text.html2text(html.unescape(_text(data.get("content")))),
     ]
-    return "\n\n".join(p for p in parts if p.strip())
+    return "\n\n".join(part for part in parts if part.strip())
 
 
 def _fetch_direct(url: str) -> str:
-    """Scrape + extract via trafilatura (LinkedIn, Wellfound, etc.)."""
-    resp = requests.get(url, headers=_HEADERS, timeout=15, allow_redirects=True)
-    resp.raise_for_status()
-    text = trafilatura.extract(resp.text, include_comments=False, include_tables=False)
-    return text or ""
+    response = requests.get(url, timeout=(3, 6), allow_redirects=False)
+    response.raise_for_status()
+    if response.status_code != 200:
+        return ""
+    return (
+        trafilatura.extract(response.text, include_comments=False, include_tables=False)
+        or ""
+    )
 
-
-# ── Main entry point ──────────────────────────────────────────────────────────
 
 def fetch_job_details(url: str) -> dict:
-    """
-    Route to the best fetcher and return a status dict.
-    Returns: {'content': str, 'fetch_success': bool}
-    """
+    """Use structured data first and local rendering only on JS-heavy boards."""
+    from config.rendered import render_listing
+
     url = normalize_url(url)
-    result = {"content": "", "fetch_success": False}
-
+    fallback = {"content": "", "fetch_success": False}
+    if not is_individual_listing(url):
+        return fallback
+    host = urlsplit(url).hostname or ""
+    fetcher = {
+        "jobs.lever.co": _fetch_lever,
+        "boards.greenhouse.io": _fetch_greenhouse,
+        "www.linkedin.com": _fetch_direct,
+        "wellfound.com": render_listing,
+    }.get(host)
+    if not fetcher:
+        return fallback
     try:
-        if "wellfound.com" in url:
-            # Explicitly mark wellfound as failure to trigger snippet fallback
-            result["fetch_success"] = False
-            return result
-
-        if "lever.co" in url:
-            text = _fetch_lever(url)
-        elif "greenhouse.io" in url:
-            text = _fetch_greenhouse(url)
-        else:
-            text = _fetch_direct(url)
-
-        if len(text) >= 300:
-            result["content"] = text
-            result["fetch_success"] = True
-        else:
-            result["fetch_success"] = False
-            
-    except Exception:
-        result["fetch_success"] = False
-
-    return result
+        text = fetcher(url).strip()
+        if len(text) < 300:
+            if host == "wellfound.com":
+                text = _fetch_direct(url).strip()
+            elif host == "www.linkedin.com":
+                text = render_listing(url).strip()
+    except (
+        requests.RequestException,
+        TypeError,
+        ValueError,
+        RuntimeError,
+        LookupError,
+        OSError,
+    ):
+        return fallback
+    if len(text) < 300:
+        return fallback
+    return {"content": text, "fetch_success": True}

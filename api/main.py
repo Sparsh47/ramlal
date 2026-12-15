@@ -1,468 +1,407 @@
-import os
-import sys
-import tempfile
-import threading
-import uuid
-from concurrent.futures import ThreadPoolExecutor, as_completed
-from pathlib import Path
+from datetime import date, datetime, timedelta
+from typing import Annotated, Literal
+from urllib.parse import quote
 
-# Add the root directory to the python path so we can import from lib
-sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-
-from datetime import datetime
-from typing import Optional
-
-from fastapi import BackgroundTasks, Depends, FastAPI, File, HTTPException, UploadFile
+import fitz
+from fastapi import (
+    BackgroundTasks,
+    Depends,
+    FastAPI,
+    File,
+    Form,
+    HTTPException,
+    Response,
+    UploadFile,
+)
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, Response
-from pydantic import BaseModel
-from sqlalchemy import extract
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from sqlalchemy import extract, func, select
 from sqlalchemy.orm import Session
 
-from config.resume_parser import parse_resume
-from lib.db import Job, SessionLocal, get_resume_document, save_resume_document
-from lib.job_scorer import score_job
+from api.auth import allowed_origins, current_user, get_db, router, user_data
+from api.events import router as events_router
+from api.settings import router as settings_router
+from api.tailoring import router as tailoring_router
+from lib.db import utc_now
+from lib.migrate import migrate
+from lib.models import Listing, Match, Resume, SyncRun, User
+from lib.sync import enqueue, lifespan, lock_account, run_task
 
-app = FastAPI(title="Job Agent API")
-_resume_jobs: dict[str, dict] = {}
-_resume_jobs_lock = threading.Lock()
-_apply_jobs: dict[str, dict] = {}
-_apply_jobs_lock = threading.Lock()
-
-frontend_origins = [
-    origin.strip()
-    for origin in os.getenv(
-        "FRONTEND_URLS",
-        "https://ramlal-blush.vercel.app,http://localhost:5173,http://localhost:3000",
-    ).split(",")
-    if origin.strip()
-]
-
+migrate()
+app = FastAPI(title="Ramlal", lifespan=lifespan)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=frontend_origins,
+    allow_origins=allowed_origins,
     allow_credentials=True,
-    allow_methods=["*"],
+    allow_methods=["GET", "PUT", "POST", "DELETE", "PATCH"],
     allow_headers=["*"],
 )
+app.include_router(router)
+app.include_router(events_router)
+app.include_router(tailoring_router)
+app.include_router(settings_router)
+Account = Annotated[User, Depends(current_user)]
+Database = Annotated[Session, Depends(get_db)]
+Term = Annotated[
+    str,
+    StringConstraints(
+        strip_whitespace=True, min_length=1, max_length=120, pattern=r"^[^\x00]*$"
+    ),
+]
 
 
-# Dependency to get the DB session
-def get_db():
-    db = SessionLocal()
-    try:
-        yield db
-    finally:
-        db.close()
+class Preferences(BaseModel):
+    roles: list[Term] = Field(default_factory=list, max_length=30)
+    locations: list[Term] = Field(default_factory=list, max_length=30)
+    remote: Literal["any", "remote", "hybrid", "onsite"] = "any"
+    dealbreakers: list[Term] = Field(default_factory=list, max_length=30)
 
 
-# ---------------------------------------------------------------------------
-# Pydantic models
-# ---------------------------------------------------------------------------
-
-
-class JobResponse(BaseModel):
-    id: int
-    score: Optional[float] = 0.0
-    auto_apply_ready: Optional[bool] = False
-    scored_on: Optional[str] = ""
-    title: Optional[str] = ""
-    company: Optional[str] = ""
-    reasons: Optional[str] = ""
-    snippet: Optional[str] = ""
-    url: Optional[str] = ""
-    applied: Optional[bool] = False
-    status: Optional[str] = "New"
-    applied_at: Optional[datetime] = None
-    date_found: Optional[datetime] = None
-    agent_failure_reason: Optional[str] = None
-    retry_count: Optional[int] = 0
-    last_attempted_at: Optional[datetime] = None
-
-    class Config:
-        from_attributes = True
+Stage = Literal[
+    "New",
+    "Saved",
+    "Applied",
+    "Interview",
+    "Interviewing",
+    "Rejected",
+    "Offer",
+    "Dismissed",
+]
 
 
 class StatusUpdate(BaseModel):
-    status: str
+    status: Stage
 
 
-def _resume_path() -> str:
-    return os.path.join(
-        os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "resume.pdf"
-    )
-
-
-def _job_for_scoring(job: Job) -> dict:
-    return {
-        "title": job.title or "",
-        "company": job.company or "",
-        "url": job.url or "",
-        "snippet": job.snippet or job.reasons or "",
-    }
-
-
-def _set_resume_job(job_id: str, **updates):
-    with _resume_jobs_lock:
-        _resume_jobs[job_id].update(updates)
-
-
-def _set_apply_job(job_id: str, **updates):
-    with _apply_jobs_lock:
-        _apply_jobs[job_id].update(updates)
-
-
-def _process_apply_job(run_id: str):
-    """Run the existing application agent away from the request thread."""
-    try:
-        from apply import (
-            CANDIDATE,
-            RESUME_PATH,
-            apply_to_job,
-            is_supported,
-        )
-        from config.resume_parser import parse_resume
-        from lib.db import (
-            get_eligible_jobs,
-            mark_agent_failed,
-            materialize_resume,
-        )
-
-        materialize_resume(RESUME_PATH)
-        if not os.path.exists(RESUME_PATH):
-            raise RuntimeError("No resume is available. Upload a resume first.")
-
-        CANDIDATE.update(parse_resume(RESUME_PATH))
-        for key, default in {
-            "email": os.getenv("CANDIDATE_EMAIL", ""),
-            "phone": os.getenv("CANDIDATE_PHONE", ""),
-            "linkedin": os.getenv("CANDIDATE_LINKEDIN", ""),
-            "github": os.getenv("CANDIDATE_GITHUB", ""),
-            "portfolio": os.getenv("CANDIDATE_PORTFOLIO", ""),
-            "current_company": "Freelance / Independent",
-            "notice_period": "0-15 Days",
-        }.items():
-            CANDIDATE.setdefault(key, default)
-
-        jobs = [
-            job for job in get_eligible_jobs()
-            if job.get("auto_apply_ready") and is_supported(job.get("url", ""))
-        ]
-        _set_apply_job(
-            run_id,
-            status="running",
-            total=len(jobs),
-            completed=0,
-            message=f"Applying to 0 of {len(jobs)} eligible roles…",
-        )
-
-        results = []
-        for index, job in enumerate(jobs, 1):
-            try:
-                apply_to_job(job)
-                results.append({"id": job["id"], "title": job["title"], "status": "completed"})
-            except Exception as exc:
-                reason = str(exc)[:400]
-                try:
-                    mark_agent_failed(job["id"], reason)
-                except Exception:
-                    pass
-                results.append({
-                    "id": job["id"],
-                    "title": job["title"],
-                    "status": "failed",
-                    "error": reason,
-                })
-            _set_apply_job(
-                run_id,
-                completed=index,
-                message=f"Applying to {index} of {len(jobs)} eligible roles…",
-                results=results,
-            )
-
-        _set_apply_job(
-            run_id,
-            status="completed",
-            message=f"Agent finished: {sum(r['status'] == 'completed' for r in results)} applied, "
-            f"{sum(r['status'] == 'failed' for r in results)} failed.",
-            results=results,
-        )
-    except Exception as exc:
-        _set_apply_job(run_id, status="failed", message=str(exc))
-
-
-def _score_one_job(job_data: dict, resume_profile: dict) -> tuple[int, dict | None, str | None]:
-    try:
-        return job_data["id"], score_job(job_data, resume_profile, retries=1), None
-    except Exception as exc:
-        return job_data["id"], None, str(exc)
-
-
-def _process_resume_upload(job_id: str, resume_bytes: bytes):
-    """Parse and re-score outside the request so uploads never block the API."""
-    try:
-        with tempfile.NamedTemporaryFile(mode="wb", suffix=".pdf", delete=False) as temporary_file:
-            temporary_path = Path(temporary_file.name)
-            temporary_file.write(resume_bytes)
-        _set_resume_job(job_id, status="parsing", message="Parsing your resume…")
-        resume_profile = parse_resume(str(temporary_path))
-        save_resume_document(resume_bytes)
-
-        db = SessionLocal()
-        try:
-            jobs = db.query(Job).order_by(Job.score.desc()).all()
-            job_data = [_job_for_scoring(job) | {"id": job.id} for job in jobs]
-            _set_resume_job(
-                job_id,
-                status="rescoring",
-                message=f"Refreshing {len(job_data)} job ratings…",
-                total=len(job_data),
-                completed=0,
-            )
-
-            updated_ids = set()
-            failed_jobs = []
-            completed = 0
-            with ThreadPoolExecutor(max_workers=min(4, max(1, len(job_data)))) as executor:
-                futures = [
-                    executor.submit(_score_one_job, data, resume_profile)
-                    for data in job_data
-                ]
-                for future in as_completed(futures):
-                    job_id_result, rescored, error = future.result()
-                    completed += 1
-                    if rescored:
-                        job = db.query(Job).filter(Job.id == job_id_result).first()
-                        if job:
-                            job.score = rescored.get("score", job.score)
-                            job.reasons = rescored.get("reasons", job.reasons)
-                            job.scored_on = "resume_refresh"
-                            updated_ids.add(job.id)
-                    else:
-                        failed_jobs.append({"id": job_id_result, "error": error})
-                    _set_resume_job(
-                        job_id,
-                        completed=completed,
-                        message=f"Refreshing job ratings… ({completed}/{len(job_data)})",
-                    )
-
-            db.commit()
-            updated_jobs = [
-                db.query(Job).filter(Job.id == updated_id).first()
-                for updated_id in updated_ids
-            ]
-            _set_resume_job(
-                job_id,
-                status="completed",
-                message=f"{len(updated_jobs)} job ratings updated.",
-                resume=resume_profile,
-                updated_count=len(updated_jobs),
-                failed_count=len(failed_jobs),
-                failed_jobs=failed_jobs,
-                jobs=[
-                    JobResponse.model_validate(job).model_dump()
-                    for job in updated_jobs
-                    if job
-                ],
-            )
-        finally:
-            db.close()
-    except Exception as exc:
-        _set_resume_job(job_id, status="failed", message=str(exc))
-    finally:
-        if "temporary_path" in locals() and temporary_path.exists():
-            temporary_path.unlink()
+class JobPatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    status: Stage | None = None
+    notes: Annotated[str, Field(max_length=20000, pattern=r"^[^\x00]*$")] = ""
+    follow_up: date | None = None
+    applied_at: date | None = None
+    feedback: Literal[
+        "", "Wrong stack", "Too senior", "Low pay", "Not interested in company"
+    ] = ""
 
 
 @app.get("/health")
 @app.get("/api/health")
 def health_check():
-    """Health check endpoint to verify the server is running."""
     return {"status": "ok"}
 
 
-@app.get("/api/jobs", response_model=list[JobResponse])
-def get_jobs(
-    db: Session = Depends(get_db),
-    date_from: Optional[str] = None,
-    date_to: Optional[str] = None,
-    month: Optional[str] = None,
-    status: Optional[str] = None,
+def account_change(db, user, tasks):
+    user.revision += 1
+    run_id = None
+    if user.onboarded:
+        run_id, created = enqueue(db, user)
+        if created:
+            tasks.add_task(run_task, run_id)
+    db.flush()
+    profile = user_data(user, db)
+    db.commit()
+    return {"user": profile, "job_id": run_id}
+
+
+@app.put("/api/preferences")
+def preferences(
+    values: Preferences, tasks: BackgroundTasks, user: Account, db: Database
 ):
-    """Fetch jobs sorted by score descending, with optional filters."""
-    query = db.query(Job)
-
-    if date_from:
-        query = query.filter(Job.date_found >= datetime.fromisoformat(date_from))
-    if date_to:
-        query = query.filter(
-            Job.date_found <= datetime.fromisoformat(date_to + "T23:59:59")
-        )
-    if month:
-        year, mon = month.split("-")
-        query = query.filter(
-            extract("year", Job.date_found) == int(year),
-            extract("month", Job.date_found) == int(mon),
-        )
-    if status:
-        query = query.filter(Job.status == status)
-
-    jobs = query.order_by(Job.score.desc()).all()
-    return jobs
-
-
-@app.put("/api/jobs/{job_id}/apply")
-def mark_job_applied(job_id: int, db: Session = Depends(get_db)):
-    """Toggle the 'applied' boolean of a job."""
-    job = db.query(Job).filter(Job.id == job_id).first()
-    if not job:
-        raise HTTPException(status_code=404, detail="Job not found")
-
-    job.applied = not job.applied
-    db.commit()
-
-    return {"status": "success", "applied": job.applied}
-
-
-@app.post("/api/agent-apply", status_code=202)
-def start_agent_apply(background_tasks: BackgroundTasks):
-    """Start the real auto-apply runner for eligible supported jobs."""
-    from apply import is_supported
-    from lib.db import get_eligible_jobs
-
-    if any(job.get("status") in {"queued", "running"} for job in _apply_jobs.values()):
-        raise HTTPException(status_code=409, detail="An agent apply run is already in progress")
-
-    jobs = [
-        job for job in get_eligible_jobs()
-        if job.get("auto_apply_ready") and is_supported(job.get("url", ""))
-    ]
-    if not jobs:
-        raise HTTPException(
-            status_code=400,
-            detail="No eligible auto-apply jobs found. Jobs must be Saved, auto-apply ready, and on Lever or Greenhouse.",
-        )
-
-    run_id = uuid.uuid4().hex
-    with _apply_jobs_lock:
-        _apply_jobs[run_id] = {
-            "status": "queued",
-            "message": f"Queued {len(jobs)} eligible roles.",
-            "total": len(jobs),
-            "completed": 0,
-            "results": [],
-        }
-    background_tasks.add_task(_process_apply_job, run_id)
-    return {"status": "queued", "run_id": run_id, "eligible_count": len(jobs)}
-
-
-@app.get("/api/agent-apply/status/{run_id}")
-def agent_apply_status(run_id: str):
-    with _apply_jobs_lock:
-        status = _apply_jobs.get(run_id)
-    if not status:
-        raise HTTPException(status_code=404, detail="Agent apply run not found")
-    return status
-
-
-VALID_STATUSES = [
-    "New",
-    "Saved",
-    "Applied",
-    "Interview",
-    "Rejected",
-    "Offer",
-    "Agent Applied",
-    "Agent Failed",
-]
-
-
-@app.put("/api/jobs/{job_id}/status", response_model=JobResponse)
-def update_job_status(job_id: int, update: StatusUpdate, db: Session = Depends(get_db)):
-    """Update the workflow status of a job."""
-    if update.status not in VALID_STATUSES:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Invalid status. Must be one of {VALID_STATUSES}",
-        )
-    job = db.query(Job).filter(Job.id == job_id).first()
-    if not job:
-        raise HTTPException(status_code=404, detail="Job not found")
-
-    job.status = update.status
-    if update.status == "Applied" and job.applied_at is None:
-        job.applied_at = datetime.utcnow()
-
-    db.commit()
-    db.refresh(job)
-    return job
-
-
-@app.delete("/api/jobs/{job_id}")
-def discard_job(job_id: int, db: Session = Depends(get_db)):
-    """Permanently delete a job (expired or unwanted)."""
-    job = db.query(Job).filter(Job.id == job_id).first()
-    if not job:
-        raise HTTPException(status_code=404, detail="Job not found")
-    db.delete(job)
-    db.commit()
-    return {"status": "deleted", "id": job_id}
-
-
-@app.get("/api/resume")
-def download_resume():
-    """Download the candidate's resume PDF."""
-    resume = get_resume_document()
-    if resume:
-        return Response(
-            content=resume.data,
-            media_type=resume.content_type,
-            headers={"Content-Disposition": f'inline; filename="{resume.filename}"'},
-        )
-    file_path = _resume_path()
-    if not os.path.exists(file_path):
-        raise HTTPException(status_code=404, detail="Resume not found")
-    return FileResponse(
-        path=file_path, filename="resume.pdf", media_type="application/pdf"
-    )
+    user = lock_account(db, user.id)
+    if not db.scalar(select(Resume.id).filter_by(user_id=user.id).limit(1)):
+        raise HTTPException(422, "Add a résumé first.")
+    user.preferences = values.model_dump()
+    user.onboarded = True
+    return account_change(db, user, tasks)["user"]
 
 
 @app.post("/api/resume", status_code=202)
-async def upload_resume(
-    background_tasks: BackgroundTasks, file: UploadFile = File(...)
+def upload_resume(
+    tasks: BackgroundTasks,
+    user: Account,
+    db: Database,
+    label: str = Form("Resume", max_length=100),
+    text: str = Form("", max_length=150000),
+    file: Annotated[UploadFile | None, File()] = None,
 ):
-    """Accept a resume quickly and process parsing/re-scoring in the background."""
-    if file.content_type != "application/pdf":
-        raise HTTPException(status_code=415, detail="Only PDF resumes are supported")
-
-    chunks = []
-    total_bytes = 0
-    while chunk := await file.read(1024 * 1024):
-        total_bytes += len(chunk)
-        if total_bytes > 10 * 1024 * 1024:
+    account_id = user.id
+    # Release the authentication transaction before parsing a PDF in the worker thread.
+    db.rollback()
+    if file and text.strip():
+        raise HTTPException(422, "Choose either a PDF or pasted text.")
+    if file:
+        data = file.file.read(10 * 1024 * 1024 + 1)
+        if len(data) > 10 * 1024 * 1024:
+            raise HTTPException(413, "PDF exceeds 10 MB.")
+        if not data.startswith(b"%PDF-"):
+            raise HTTPException(415, "Choose a PDF file.")
+        try:
+            with fitz.open(stream=data, filetype="pdf") as pdf:
+                if pdf.needs_pass or pdf.page_count > 50:
+                    raise ValueError()
+                text = "\n".join(page.get_text() for page in pdf)
+        except (RuntimeError, ValueError, fitz.FileDataError):
             raise HTTPException(
-                status_code=413, detail="Resume must be 10 MB or smaller"
-            )
-        chunks.append(chunk)
-    await file.close()
-    resume_bytes = b"".join(chunks)
+                422, "Use an unlocked PDF up to 50 pages or paste your text."
+            ) from None
+        content_type, filename = "application/pdf", file.filename or "resume.pdf"
+    else:
+        data, content_type, filename = text.encode(), "text/plain", "resume.txt"
+    text = text.replace("\x00", "").strip()
+    if not text or len(text) > 150000:
+        raise HTTPException(
+            422, "Provide readable résumé text up to 150,000 characters."
+        )
+    user = lock_account(db, account_id)
+    if (
+        db.scalar(select(func.count()).select_from(Resume).filter_by(user_id=user.id))
+        or 0
+    ) >= 20:
+        raise HTTPException(422, "You can keep up to 20 résumé versions.")
+    db.add(
+        Resume(
+            user_id=user.id,
+            label=label.replace("\x00", "").strip() or "Resume",
+            text=text,
+            data=data,
+            content_type=content_type,
+            filename=filename.replace("\x00", ""),
+        )
+    )
+    return account_change(db, user, tasks)
 
-    job_id = uuid.uuid4().hex
-    with _resume_jobs_lock:
-        _resume_jobs[job_id] = {
-            "status": "queued",
-            "message": "Resume uploaded. Processing will start shortly…",
-            "total": 0,
-            "completed": 0,
-        }
-    background_tasks.add_task(_process_resume_upload, job_id, resume_bytes)
-    return {"status": "queued", "job_id": job_id}
+
+@app.get("/api/resume")
+@app.get("/api/resume/{resume_id}")
+def download_resume(user: Account, db: Database, resume_id: int | None = None):
+    query = select(Resume).filter_by(user_id=user.id)
+    if resume_id is not None:
+        query = query.filter_by(id=resume_id)
+    resume = db.scalar(query.order_by(Resume.id.desc()).limit(1))
+    if not resume:
+        raise HTTPException(404, "Résumé not found.")
+    return Response(
+        content=resume.data,
+        media_type=resume.content_type,
+        headers={
+            "Content-Disposition": f"attachment; filename*=UTF-8''{quote(resume.filename)}",
+            "Cache-Control": "private, no-store",
+        },
+    )
 
 
-@app.get("/api/resume/status/{job_id}")
-def resume_status(job_id: str):
-    with _resume_jobs_lock:
-        status = _resume_jobs.get(job_id)
-    if not status:
-        raise HTTPException(status_code=404, detail="Resume processing job not found")
-    return status
+@app.delete("/api/resume/{resume_id}")
+def delete_resume(resume_id: int, tasks: BackgroundTasks, user: Account, db: Database):
+    user = lock_account(db, user.id)
+    resume = db.scalar(select(Resume).filter_by(id=resume_id, user_id=user.id))
+    if not resume:
+        raise HTTPException(404, "Résumé not found.")
+    db.delete(resume)
+    db.flush()
+    if not db.scalar(select(Resume.id).filter_by(user_id=user.id).limit(1)):
+        user.onboarded = False
+    return account_change(db, user, tasks)["user"]
+
+
+def jobs_for(user_id):
+    return (
+        select(Match, Listing, Resume.label)
+        .join(Listing, Listing.id == Match.job_id)
+        .outerjoin(Resume, (Resume.id == Match.resume_id) & (Resume.user_id == user_id))
+        .where(Match.user_id == user_id)
+    )
+
+
+APPLIED = {"Applied", "Interviewing", "Offer", "Rejected"}
+
+
+def job_data(match, job, label):
+    return {
+        "id": job.id,
+        "title": job.title,
+        "company": job.company,
+        "url": job.url,
+        "snippet": job.snippet,
+        "location": job.location,
+        "remote": job.remote,
+        "salary": job.salary,
+        "source": job.source,
+        "date_found": job.date_found.isoformat() + "Z",
+        "posted_at": job.posted_at.isoformat() + "Z" if job.posted_at else None,
+        "auto_apply_ready": job.auto_apply_ready,
+        "score": match.score,
+        "reasons": match.reasons,
+        "analysis": match.analysis,
+        "resume_id": match.resume_id,
+        "resume_label": label,
+        "status": match.status,
+        "applied": match.status in APPLIED,
+        "applied_at": match.applied_at,
+        "retry_count": match.retry_count,
+        "agent_failure_reason": match.agent_failure_reason,
+        "last_attempted_at": match.last_attempted_at,
+        "notes": match.notes,
+        "reposts": job.reposts,
+        "stale": (job.posted_at or job.date_found) <= utc_now() - timedelta(days=30),
+        "follow_up": match.follow_up,
+        "feedback": match.feedback,
+    }
+
+
+@app.get("/api/jobs")
+def get_jobs(
+    user: Account,
+    db: Database,
+    date_from: date | None = None,
+    date_to: date | None = None,
+    month: str | None = None,
+    status: str | None = None,
+):
+    query = jobs_for(user.id)
+    if date_from:
+        query = query.where(Listing.date_found >= date_from)
+    if date_to and date_to < date.max:
+        query = query.where(Listing.date_found < date_to + timedelta(days=1))
+    if month:
+        try:
+            parsed = datetime.strptime(month, "%Y-%m")
+        except ValueError:
+            raise HTTPException(422, "Expected YYYY-MM") from None
+        query = query.where(
+            extract("year", Listing.date_found) == parsed.year,
+            extract("month", Listing.date_found) == parsed.month,
+        )
+    if status:
+        query = query.where(Match.status == status)
+    return [
+        job_data(*row)
+        for row in db.execute(query.order_by(Match.score.desc(), Listing.id.desc()))
+    ]
+
+
+def get_match(db, user, job_id):
+    row = db.execute(
+        jobs_for(user.id).where(Match.job_id == job_id).with_for_update(of=Match)
+    ).first()
+    if not row:
+        raise HTTPException(404, "Job not found.")
+    return row
+
+
+def set_stage(match, status):
+    if status != "Dismissed":
+        match.feedback = ""
+    match.status = "Interviewing" if status == "Interview" else status
+    if match.status in APPLIED and not match.applied_at:
+        match.applied_at = utc_now()
+    if match.status in {"New", "Saved"}:
+        match.applied_at = None
+        match.agent_failure_reason = ""
+
+
+@app.put("/api/jobs/{job_id}/apply")
+def toggle_apply(job_id: int, user: Account, db: Database):
+    match, _, _ = get_match(db, user, job_id)
+    applied = match.status not in APPLIED
+    set_stage(match, "Applied" if applied else "New")
+    db.commit()
+    return {"status": "success", "applied": applied}
+
+
+@app.patch("/api/jobs/{job_id}")
+def edit_job(
+    job_id: int, values: JobPatch, tasks: BackgroundTasks, user: Account, db: Database
+):
+    user = lock_account(db, user.id)
+    row = get_match(db, user, job_id)
+    match = row[0]
+    previous_feedback = match.feedback
+    fields = values.model_fields_set
+    if values.status:
+        set_stage(match, values.status)
+    if "notes" in fields:
+        match.notes = values.notes
+    if "applied_at" in fields:
+        match.applied_at = (
+            datetime.combine(values.applied_at, datetime.min.time())
+            if values.applied_at
+            else None
+        )
+    if "follow_up" in fields:
+        match.follow_up = values.follow_up
+    if "feedback" in fields:
+        if match.status != "Dismissed":
+            raise HTTPException(409, "This job is no longer dismissed.")
+        match.feedback = values.feedback
+
+    if user.onboarded and previous_feedback != match.feedback:
+        user.revision += 1
+        run_id, created = enqueue(db, user)
+        if created:
+            tasks.add_task(run_task, run_id)
+    result = job_data(*row)
+    db.commit()
+    return result
+
+
+@app.put("/api/jobs/{job_id}/status")
+def update_status(
+    job_id: int,
+    values: StatusUpdate,
+    tasks: BackgroundTasks,
+    user: Account,
+    db: Database,
+):
+    return edit_job(job_id, JobPatch(status=values.status), tasks, user, db)
+
+
+@app.delete("/api/jobs/{job_id}")
+def dismiss(job_id: int, tasks: BackgroundTasks, user: Account, db: Database):
+    return edit_job(job_id, JobPatch(status="Dismissed"), tasks, user, db)
+
+
+@app.post("/api/sync", status_code=202)
+def sync(tasks: BackgroundTasks, user: Account, db: Database):
+    user = lock_account(db, user.id)
+    if not user.onboarded:
+        raise HTTPException(422, "Finish setting up your profile first.")
+    run_id, created = enqueue(db, user)
+    db.commit()
+    if created:
+        tasks.add_task(run_task, run_id)
+    return {"job_id": run_id}
+
+
+@app.post("/api/agent-apply", status_code=202)
+def start_agent(tasks: BackgroundTasks, user: Account, db: Database):
+    from lib.agent import eligible_job_ids
+
+    user = lock_account(db, user.id)
+    try:
+        job_ids = eligible_job_ids(db, user.id)
+        count = len(job_ids)
+    except RuntimeError as exc:
+        raise HTTPException(409, str(exc)) from None
+    if not count:
+        raise HTTPException(409, "No saved jobs are eligible for agent apply.")
+    run_id, created = enqueue(db, user, "agent", job_ids=job_ids)
+    if not created:
+        raise HTTPException(409, "Agent apply already running.")
+    db.commit()
+    tasks.add_task(run_task, run_id)
+    return {"run_id": run_id, "eligible_count": count}
+
+
+@app.get("/api/resume/status/{run_id}")
+@app.get("/api/agent-apply/status/{run_id}")
+def run_status(run_id: str, user: Account, db: Database):
+    run = db.scalar(select(SyncRun).filter_by(user_id=user.id, id=run_id))
+    if not run:
+        raise HTTPException(404, "Run not found.")
+    return {
+        "status": run.status,
+        "message": run.message,
+        "completed": run.completed,
+        "total": run.total,
+        **run.results,
+    }

@@ -1,6 +1,8 @@
 import json
 import re
 
+from groq import GroqError
+
 from config.groq_client import ask_hermes
 
 
@@ -15,7 +17,7 @@ def _extract_json_array(text: str) -> list:
     match = re.search(r"\[.*\]", text, re.DOTALL)
     if match:
         return json.loads(match.group())
-    raise ValueError(f"No JSON array found in LLM response: {text[:200]}")
+    raise ValueError("No JSON array found in query response")
 
 
 def build_search_queries(resume_data: dict, retries: int = 3) -> list[str]:
@@ -55,12 +57,15 @@ Return format: ["query1", "query2", ...]"""
         try:
             response = ask_hermes(user_prompt, system_prompt)
             queries = _extract_json_array(response)
-            if not isinstance(queries, list) or not queries:
-                raise ValueError("LLM returned empty or non-list response")
-            return [str(q) for q in queries]
-        except Exception as e:
-            last_error = e
-            print(f"[query_builder] Attempt {attempt}/{retries} failed: {e}")
+            distinct = dict.fromkeys(
+                q.strip() for q in queries if isinstance(q, str) and q.strip()
+            )
+            if not distinct:
+                raise ValueError("LLM returned no usable queries")
+            return list(distinct)[:12]
+        except (GroqError, ValueError, TypeError, RuntimeError, OSError) as e:
+            last_error = type(e).__name__
+            print(f"[query_builder] Attempt {attempt}/{retries} failed: {last_error}")
 
     raise RuntimeError(
         f"Failed to build search queries after {retries} attempts: {last_error}"

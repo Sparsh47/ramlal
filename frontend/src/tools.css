@@ -1,0 +1,60 @@
+.job-tools {
+  margin-top: 26px;
+  color: var(--body);
+  font-size: 14px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.job-tools h3, .job-tools h4, .note-field > span { color: var(--text); }
+.job-tools h4 { font-size: 14px; font-weight: 600; margin: 0; }
+.job-tools .match-label { flex-wrap: wrap; }
+.job-tools .match-label span { color: var(--muted); }
+.job-tools button, .note-reminder { display: inline-flex; align-items: center; gap: 7px; }
+.generate-draft, .draft-copy {
+  padding: 7px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 540;
+}
+.generate-draft { margin-top: 16px; color: var(--accent-ink); background: var(--accent); border-color: transparent; }
+.generate-draft:hover { filter: brightness(.93); }
+.draft-copy { flex-shrink: 0; padding: 4px 8px; font-size: 12px; }
+.draft-copy:hover { background: var(--subtle); }
+.bullet-suggestion, .outreach-title {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+  justify-content: space-between;
+}
+.bullet-suggestion { padding: 14px 0; border-bottom: 1px solid var(--line); }
+.source-bullet { font-size: 13px; color: var(--muted); margin-bottom: 5px; }
+.outreach-title { margin-top: 23px; align-items: center; }
+.draft-message { margin-top: 12px; white-space: pre-wrap; }
+.note-field, .tracking-dates label { display: grid; gap: 8px; min-width: 0; }
+.note-field > span { font-size: 16px; font-weight: 625; letter-spacing: -.025em; }
+.job-tools :is(input, textarea) {
+  min-width: 0;
+  width: 100%;
+  border-radius: 9px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 400;
+}
+.note-field textarea { resize: vertical; min-height: 104px; }
+.note-field textarea::placeholder { color: var(--muted); }
+.tracking-dates {
+  margin-top: 18px;
+  display: grid;
+  grid-template-columns: repeat(auto-fit,minmax(min(155px,100%),1fr));
+  gap: 16px;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 550;
+}
+.note-reminder, .job-tools [role="alert"] { margin-top: 12px; color: var(--active); font-size: 13px; }

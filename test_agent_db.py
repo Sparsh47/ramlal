@@ -16,7 +16,9 @@ What this script does:
 
 import os
 import sys
-from datetime import datetime, timezone
+import unittest
+from datetime import datetime
+from uuid import uuid4
 
 # Make sure lib/ is importable when run from project root
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -28,12 +30,13 @@ from lib.db import (
     get_eligible_jobs,
     mark_agent_applied,
     mark_agent_failed,
+    utc_now,
 )
 
 # ── Helpers ────────────────────────────────────────────────────────────────────
 
 # Unique prefix so we can identify and clean up test rows safely
-TEST_URL_PREFIX = "https://test.example.com/jobs/agent-db-test/"
+TEST_URL_PREFIX = f"https://test.example.com/jobs/agent-db-test/{uuid4().hex}/"
 
 PASS = "\033[92m PASS\033[0m"
 FAIL = "\033[91m FAIL\033[0m"
@@ -66,15 +69,15 @@ def insert_test_jobs() -> dict[str, int]:
     try:
         fixtures = [
             # label              status          score  retry_count  applied_at
-            ("eligible_high", "New", 9.5, 0, None),
-            ("eligible_low", "New", 7.0, 0, None),
-            ("eligible_retry1", "New", 8.0, 1, None),
-            ("eligible_retry2", "New", 8.0, 2, None),
-            ("ineligible_maxed", "New", 8.0, 3, None),  # retry_count = 3 → excluded
-            ("ineligible_saved", "Saved", 8.0, 0, None),  # wrong status → excluded
+            ("eligible_high", "Saved", 9.5, 0, None),
+            ("eligible_low", "Saved", 7.0, 0, None),
+            ("eligible_retry1", "Saved", 8.0, 1, None),
+            ("eligible_retry2", "Saved", 8.0, 2, None),
+            ("ineligible_maxed", "Saved", 8.0, 3, None),  # retry_count = 3 → excluded
+            ("ineligible_new", "New", 8.0, 0, None),  # wrong status → excluded
             (
                 "applied_preset",
-                "New",
+                "Saved",
                 8.5,
                 0,
                 datetime(2025, 1, 15, 10, 0, 0),
@@ -120,9 +123,6 @@ def cleanup_test_jobs():
         )
         session.commit()
         print(f"\n  Cleaned up {deleted} test rows.")
-    except Exception as e:
-        session.rollback()
-        print(f"\n  Cleanup failed: {e}")
     finally:
         session.close()
 
@@ -130,13 +130,13 @@ def cleanup_test_jobs():
 # ── Test cases ─────────────────────────────────────────────────────────────────
 
 
-def test_get_eligible_jobs(ids: dict[str, int]):
-    print("\n── test_get_eligible_jobs ──────────────────────────────────────")
+def check_get_eligible_jobs(ids: dict[str, int]):
+    print("\n── check_get_eligible_jobs ──────────────────────────────────────")
 
     jobs = get_eligible_jobs()
 
     # Filter to only our test rows so real DB data doesn't interfere
-    test_jobs = [j for j in jobs if j["url"].startswith(TEST_URL_PREFIX)]
+    test_jobs = [j for j in jobs if (j["url"] or "").startswith(TEST_URL_PREFIX)]
     test_ids = {j["id"] for j in test_jobs}
 
     # Should include: eligible_high, eligible_low, eligible_retry1, eligible_retry2, applied_preset
@@ -147,8 +147,8 @@ def test_get_eligible_jobs(ids: dict[str, int]):
         "eligible_retry2",
         "applied_preset",
     }
-    # Should exclude: ineligible_maxed (retry=3), ineligible_saved (status≠New)
-    expected_excluded = {"ineligible_maxed", "ineligible_saved"}
+    # Should exclude: ineligible_maxed (retry=3), ineligible_new (status≠Saved)
+    expected_excluded = {"ineligible_maxed", "ineligible_new"}
 
     for label in expected_included:
         check(
@@ -200,13 +200,13 @@ def test_get_eligible_jobs(ids: dict[str, int]):
     )
 
 
-def test_mark_agent_applied_fresh(ids: dict[str, int]):
-    print("\n── test_mark_agent_applied — fresh job (no prior applied_at) ──")
+def check_mark_agent_applied_fresh(ids: dict[str, int]):
+    print("\n── check_mark_agent_applied — fresh job (no prior applied_at) ──")
 
     job_id = ids["eligible_high"]
-    before = datetime.utcnow()
+    before = utc_now()
     mark_agent_applied(job_id)
-    after = datetime.utcnow()
+    after = utc_now()
 
     session = SessionLocal()
     try:
@@ -218,6 +218,7 @@ def test_mark_agent_applied_fresh(ids: dict[str, int]):
             f"got '{job.status}'",
         )
 
+        check("applied flag is set", job.applied is True)
         check("applied_at is set", job.applied_at is not None)
 
         # applied_at should be between before and after (stamped during this call)
@@ -251,8 +252,8 @@ def test_mark_agent_applied_fresh(ids: dict[str, int]):
         session.close()
 
 
-def test_mark_agent_applied_preserves_applied_at(ids: dict[str, int]):
-    print("\n── test_mark_agent_applied — preserves existing applied_at ────")
+def check_mark_agent_applied_preserves_applied_at(ids: dict[str, int]):
+    print("\n── check_mark_agent_applied — preserves existing applied_at ────")
 
     job_id = ids["applied_preset"]
     original_applied_at = datetime(2025, 1, 15, 10, 0, 0)  # matches fixture
@@ -290,15 +291,15 @@ def test_mark_agent_applied_preserves_applied_at(ids: dict[str, int]):
         session.close()
 
 
-def test_mark_agent_failed_first_failure(ids: dict[str, int]):
-    print("\n── test_mark_agent_failed — first failure (retry_count 0→1) ──")
+def check_mark_agent_failed_first_failure(ids: dict[str, int]):
+    print("\n── check_mark_agent_failed — first failure (retry_count 0→1) ──")
 
     job_id = ids["eligible_low"]
     reason = "Login page blocked — could not find application form"
 
-    before = datetime.utcnow()
+    before = utc_now()
     mark_agent_failed(job_id, reason)
-    after = datetime.utcnow()
+    after = utc_now()
 
     session = SessionLocal()
     try:
@@ -340,8 +341,8 @@ def test_mark_agent_failed_first_failure(ids: dict[str, int]):
         session.close()
 
 
-def test_mark_agent_failed_increments_correctly(ids: dict[str, int]):
-    print("\n── test_mark_agent_failed — retry_count increments correctly ──")
+def check_mark_agent_failed_increments_correctly(ids: dict[str, int]):
+    print("\n── check_mark_agent_failed — retry_count increments correctly ──")
 
     # eligible_retry1 starts at retry_count=1, eligible_retry2 at retry_count=2
     cases = [
@@ -365,16 +366,17 @@ def test_mark_agent_failed_increments_correctly(ids: dict[str, int]):
             session.close()
 
 
-def test_mark_agent_failed_updates_reason_on_retry(ids: dict[str, int]):
-    print("\n── test_mark_agent_failed — latest reason overwrites old one ──")
+def check_mark_agent_failed_updates_reason_on_retry(ids: dict[str, int]):
+    print("\n── check_mark_agent_failed — latest reason overwrites old one ──")
 
     # Use eligible_high which was already marked applied — reset it first
-    # by directly setting status back to New so we can fail it
+    # by directly setting status back to Saved so we can fail it
     job_id = ids["eligible_high"]
     session = SessionLocal()
     try:
         job = fetch_job(session, job_id)
-        job.status = "New"
+        job.status = "Saved"
+        job.applied = False
         job.retry_count = 0
         session.commit()
     finally:
@@ -400,8 +402,8 @@ def test_mark_agent_failed_updates_reason_on_retry(ids: dict[str, int]):
         session.close()
 
 
-def test_eligible_jobs_excludes_after_failure(ids: dict[str, int]):
-    print("\n── test_get_eligible_jobs — excludes 'Agent Failed' status ───")
+def check_eligible_jobs_excludes_after_failure(ids: dict[str, int]):
+    print("\n── check_get_eligible_jobs — excludes 'Agent Failed' status ───")
 
     # eligible_low was just marked Agent Failed in a previous test — it should
     # NOT appear in get_eligible_jobs (wrong status)
@@ -416,7 +418,7 @@ def test_eligible_jobs_excludes_after_failure(ids: dict[str, int]):
     )
 
 
-def test_invalid_job_id():
+def check_invalid_job_id():
     print("\n── test invalid job_id raises ValueError ───────────────────────")
 
     fake_id = -999999
@@ -430,12 +432,6 @@ def test_invalid_job_id():
         )
     except ValueError as e:
         check("mark_agent_applied raises ValueError for bad id", True, str(e))
-    except Exception as e:
-        check(
-            "mark_agent_applied raises ValueError for bad id",
-            False,
-            f"wrong exception type: {type(e).__name__}: {e}",
-        )
 
     try:
         mark_agent_failed(fake_id, "should fail")
@@ -446,21 +442,16 @@ def test_invalid_job_id():
         )
     except ValueError as e:
         check("mark_agent_failed raises ValueError for bad id", True, str(e))
-    except Exception as e:
-        check(
-            "mark_agent_failed raises ValueError for bad id",
-            False,
-            f"wrong exception type: {type(e).__name__}: {e}",
-        )
 
 
 # ── Runner ─────────────────────────────────────────────────────────────────────
 
 
-def main():
+def run_checks():
+    results.clear()
     print("=" * 60)
     print("  Agent DB Function Tests")
-    print(f"  {datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')} UTC")
+    print(f"  {utc_now().strftime('%Y-%m-%d %H:%M:%S')} UTC")
     print("=" * 60)
 
     ids: dict[str, int] = {}
@@ -470,14 +461,14 @@ def main():
         ids = insert_test_jobs()
 
         # Run all tests in order — some depend on state left by earlier tests
-        test_get_eligible_jobs(ids)
-        test_mark_agent_applied_fresh(ids)
-        test_mark_agent_applied_preserves_applied_at(ids)
-        test_mark_agent_failed_first_failure(ids)
-        test_mark_agent_failed_increments_correctly(ids)
-        test_mark_agent_failed_updates_reason_on_retry(ids)
-        test_eligible_jobs_excludes_after_failure(ids)
-        test_invalid_job_id()
+        check_get_eligible_jobs(ids)
+        check_mark_agent_applied_fresh(ids)
+        check_mark_agent_applied_preserves_applied_at(ids)
+        check_mark_agent_failed_first_failure(ids)
+        check_mark_agent_failed_increments_correctly(ids)
+        check_mark_agent_failed_updates_reason_on_retry(ids)
+        check_eligible_jobs_excludes_after_failure(ids)
+        check_invalid_job_id()
 
     finally:
         print("\n[Teardown] Cleaning up test rows...")
@@ -499,8 +490,13 @@ def main():
         print("  — all tests passed ✓")
     print("=" * 60)
 
-    sys.exit(0 if failed == 0 else 1)
+    return failed
+
+
+class AgentDatabaseTest(unittest.TestCase):
+    def test_agent_lifecycle(self):
+        self.assertEqual(run_checks(), 0)
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(1 if run_checks() else 0)

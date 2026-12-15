@@ -1,0 +1,331 @@
+"""Keyless public feeds shared across workspaces. No candidate data leaves the DB."""
+
+import html
+import logging
+import re
+import time
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from datetime import UTC, datetime, timedelta
+from email.utils import parsedate_to_datetime
+
+import requests
+from lxml import html as document
+from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert
+
+from config.tinyfish_client import normalize_url
+from lib.db import SessionLocal, utc_now
+from lib.dedup import merge_listings
+from lib.models import FeedState
+
+log = logging.getLogger(__name__)
+
+FEEDS = {
+    "Remote OK": "https://remoteok.com/api",
+    "Arbeitnow": "https://www.arbeitnow.com/api/job-board-api",
+    "GitLab": "https://boards-api.greenhouse.io/v1/boards/gitlab/jobs?content=true",
+    "Simplify": (
+        "https://raw.githubusercontent.com/SimplifyJobs/New-Grad-Positions/"
+        "dev/.github/scripts/listings.json"
+    ),
+}
+
+
+# All callers share this bound. Timed-out workers can never write delayed results.
+_WORKERS = ThreadPoolExecutor(max_workers=4, thread_name_prefix="feed")
+_BATCH_SECONDS = 8
+_COOLDOWN = timedelta(minutes=1)
+
+
+def _text(value) -> str:
+    if not isinstance(value, str):
+        return ""
+    return value.replace("\0", "").encode("utf-8", "ignore").decode().strip()
+
+
+def _description(value) -> str:
+    body = html.unescape(_text(value))
+    if not body:
+        return ""
+    root = document.fragment_fromstring(body, create_parent=True)
+    for node in root.xpath(".//script|.//style"):
+        node.drop_tree()
+    for node in root.xpath(".//p|.//li|.//div|.//br|.//h2|.//h3"):
+        node.tail = "\n" + (node.tail or "")
+    lines = root.text_content().splitlines()
+    return "\n".join(" ".join(line.split()) for line in lines if line.strip())
+
+
+def _date(value) -> datetime | None:
+    try:
+        if isinstance(value, (int, float)) and value > 0:
+            parsed = datetime.fromtimestamp(value, UTC)
+        else:
+            parsed = datetime.fromisoformat(_text(value))
+        if parsed.tzinfo:
+            return parsed.astimezone(UTC).replace(tzinfo=None)
+        return parsed
+    except (ValueError, OSError, OverflowError):
+        return None
+
+
+def _join(values) -> str:
+    if not isinstance(values, list):
+        return ""
+    return ", ".join(filter(None, map(_text, values)))
+
+
+def _listing(source: str, row: dict) -> dict | None:
+    title = _text(row.get("title"))
+    company = _text(row.get("company_name"))
+    url = normalize_url(_text(row.get("url")))
+    location = _text(row.get("location"))
+    remote = row.get("remote") is True
+    salary = ""
+    description = _description(row.get("description"))
+    posted = row.get("created_at")
+
+    if source == "Remote OK":
+        title = _text(row.get("position"))
+        company = _text(row.get("company"))
+        remote = True
+        posted = row.get("epoch") or row.get("date")
+        low, high = row.get("salary_min"), row.get("salary_max")
+        if type(low) is int and type(high) is int and 0 < low <= high:
+            salary = f"${low:,} – ${high:,}"
+    elif source == "GitLab":
+        url = normalize_url(_text(row.get("absolute_url")))
+        company = "GitLab"
+        place = row.get("location")
+        location = _text(place.get("name")) if isinstance(place, dict) else ""
+        description = _description(row.get("content"))
+        posted = row.get("first_published")
+        remote = True
+    elif source == "Simplify":
+        location = _join(row.get("locations"))
+        remote = bool(re.search(r"\bremote\b", location, re.IGNORECASE))
+        posted = row.get("date_posted")
+        details = [
+            ("Category", _text(row.get("category"))),
+            ("Degrees", _join(row.get("degrees"))),
+            ("Sponsorship", _text(row.get("sponsorship"))),
+        ]
+        description = "\n".join(
+            f"{label}: {value}" for label, value in details if value
+        )
+
+    if not title or not company or not url or len(url.encode()) > 2000:
+        return None
+    return {
+        "url": url,
+        "title": title,
+        "company": company,
+        "location": location,
+        "salary": salary,
+        "remote": remote,
+        "source": source,
+        "posted_at": _date(posted),
+        "snippet": description,
+        "auto_apply_ready": source == "GitLab" and len(description) >= 300,
+    }
+
+
+def _fetch(source: str, url: str) -> list[dict]:
+    response = requests.get(
+        url,
+        headers={"User-Agent": "Ramlal/1.0 job catalog"},
+        timeout=(2, 4),
+    )
+    response.raise_for_status()
+    rows = response.json()
+    if isinstance(rows, dict):
+        rows = rows.get("jobs" if source == "GitLab" else "data")
+    if not isinstance(rows, list):
+        raise TypeError("Unexpected job feed format")
+    if source == "Simplify":
+        # This public archive includes years of closed roles. Keep only recent openings.
+        rows = sorted(
+            (
+                row
+                for row in rows
+                if isinstance(row, dict)
+                and row.get("active") is True
+                and row.get("is_visible") is True
+            ),
+            key=lambda row: _date(row.get("date_posted")) or datetime.min,
+            reverse=True,
+        )[:100]
+    jobs = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        try:
+            job = _listing(source, row)
+        except (ValueError, TypeError, document.etree.LxmlError):
+            continue
+        if job:
+            jobs.append(job)
+    if not jobs:
+        raise ValueError("No valid job listings")
+    return jobs
+
+
+def _store(db, jobs: list[dict]) -> None:
+    merge_listings(db, jobs)
+
+
+def _retry_time(header: str | None) -> datetime | None:
+    if not header:
+        return None
+    try:
+        if header.strip().isdigit():
+            return utc_now() + timedelta(seconds=int(header))
+        return (
+            parsedate_to_datetime(header).astimezone(UTC).replace(tzinfo=None)
+        )
+    except (ValueError, TypeError, OverflowError):
+        return None
+
+
+def _fetch_with_retries(
+    source: str, deadline: float
+) -> tuple[list[dict], datetime | None]:
+    for attempt in range(3):
+        if time.monotonic() >= deadline:
+            break
+        try:
+            return _fetch(source, FEEDS[source]), None
+        except requests.HTTPError as error:
+            response = error.response
+            if response is None or response.status_code not in (
+                408,
+                429,
+                500,
+                502,
+                503,
+                504,
+            ):
+                raise
+            retry_at = _retry_time(response.headers.get("Retry-After"))
+            if retry_at and retry_at > utc_now():
+                # Save the provider's cooldown across workers instead of sleeping on it.
+                return [], retry_at
+        except (requests.exceptions.ProxyError, requests.exceptions.SSLError):
+            raise
+        except (requests.ConnectionError, requests.Timeout):
+            pass
+        pause = 0.3 * (2**attempt)
+        if attempt == 2 or time.monotonic() + pause >= deadline:
+            break
+        time.sleep(pause)
+    return [], utc_now() + _COOLDOWN
+
+
+def _claim_feeds(started: datetime, lease_until: datetime, force: bool):
+    """Claim each due source once, without holding a connection during I/O."""
+    owned, waiting, cached = [], set(), {}
+    cutoff = started if force else started - timedelta(hours=1)
+    with SessionLocal.begin() as db:
+        db.execute(
+            insert(FeedState).on_conflict_do_nothing(),
+            [{"source": source} for source in sorted(FEEDS)],
+        )
+        states = db.scalars(
+            select(FeedState)
+            .where(FeedState.source.in_(FEEDS))
+            .order_by(FeedState.source)
+            .with_for_update()
+        )
+        for state in states:
+            if state.lease_until and state.lease_until > started:
+                waiting.add(state.source)
+            elif state.refreshed_at and state.refreshed_at >= cutoff:
+                cached[state.source] = True
+            elif state.retry_after and state.retry_after > started:
+                cached[state.source] = False
+            else:
+                state.lease_until = lease_until
+                owned.append(state.source)
+    return owned, waiting, cached
+
+
+def _publish(
+    source: str, lease_until: datetime, jobs: list[dict], retry_at: datetime | None
+):
+    """Commit one source atomically. An expired worker cannot overwrite a newer refresh."""
+    with SessionLocal.begin() as db:
+        state = db.get(FeedState, source, with_for_update=True)
+        if state is None or state.lease_until != lease_until:
+            return False
+        if jobs:
+            unique = {job["url"]: job for job in jobs}
+            _store(db, [unique[url] for url in sorted(unique)])
+            state.refreshed_at = utc_now()
+        state.retry_after = retry_at
+        state.lease_until = None
+        return bool(jobs)
+
+
+def refresh_catalog(progress, force: bool = False) -> int:
+    """Report on the caller thread. Every source can fail independently."""
+    started = utc_now()
+    deadline = time.monotonic() + _BATCH_SECONDS
+    lease_until = started + timedelta(seconds=_BATCH_SECONDS + 10)
+    owned, waiting, cached = _claim_feeds(started, lease_until, force)
+    pending = {
+        _WORKERS.submit(_fetch_with_retries, source, deadline): source
+        for source in owned
+    }
+    completed = successful = 0
+
+    def report(source, ok, detail):
+        nonlocal completed, successful
+        completed += 1
+        successful += int(ok)
+        progress(completed, len(FEEDS), f"{source} · {detail}")
+
+    for source, ok in cached.items():
+        report(source, ok, "recent listings" if ok else "on cooldown")
+
+    while pending or waiting:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        if pending:
+            done, _ = wait(
+                pending,
+                timeout=min(remaining, 0.3) if waiting else remaining,
+                return_when=FIRST_COMPLETED,
+            )
+            for future in done:
+                source = pending.pop(future)
+                try:
+                    jobs, retry_at = future.result()
+                except Exception as exc:
+                    log.warning("%s feed unavailable (%s)", source, type(exc).__name__)
+                    log.debug("Job feed failed", exc_info=True)
+                    jobs, retry_at = [], utc_now() + _COOLDOWN
+                ok = _publish(source, lease_until, jobs, retry_at)
+                report(source, ok, f"{len(jobs)} jobs" if ok else "unavailable")
+        else:
+            time.sleep(min(remaining, 0.3))
+        if waiting:
+            # Another worker owns these feeds. Read only committed updates.
+            with SessionLocal() as db:
+                finished = db.execute(
+                    select(FeedState.source, FeedState.refreshed_at).where(
+                        FeedState.source.in_(waiting), FeedState.lease_until.is_(None)
+                    )
+                ).all()
+            for source, refreshed in finished:
+                waiting.remove(source)
+                ok = refreshed is not None and refreshed >= started
+                report(source, ok, "shared refresh" if ok else "unavailable")
+
+    for future, source in pending.items():
+        future.cancel()
+        _publish(source, lease_until, [], utc_now() + _COOLDOWN)
+        report(source, False, "timed out")
+    for source in waiting:
+        report(source, False, "still refreshing")
+    return successful

@@ -2,16 +2,19 @@ import json
 import re
 
 import fitz
+from groq import GroqError
 
 from .groq_client import ask_hermes
 
 
 def extract_text_from_pdf(pdf_path: str) -> str:
-    doc = fitz.open(pdf_path)
-    text = ""
-    for page in doc:
-        text += page.get_text()
-    return text.strip()
+    with fitz.open(pdf_path) as doc:
+        if not doc.is_pdf or doc.needs_pass:
+            raise ValueError("Provide an unlocked PDF")
+        text = "\n".join(page.get_text() for page in doc).strip()
+    if not text:
+        raise ValueError("No readable text in PDF")
+    return text
 
 
 def _extract_json_object(text: str) -> dict:
@@ -23,7 +26,7 @@ def _extract_json_object(text: str) -> dict:
     match = re.search(r"\{.*\}", text, re.DOTALL)
     if match:
         return json.loads(match.group())
-    raise ValueError(f"No JSON object found in LLM response: {text[:200]}")
+    raise ValueError("No JSON object found in resume response")
 
 
 def parse_resume(pdf_path: str, retries: int = 3) -> dict:
@@ -59,8 +62,8 @@ Resume:
         try:
             response = ask_hermes(user_prompt, system_prompt)
             result = _extract_json_object(response)
-            # Ensure skills sub-keys exist so downstream code never KeyErrors
-            result.setdefault("skills", {})
+            if not isinstance(result.get("skills"), dict):
+                raise TypeError("Missing skills object")
             for key in (
                 "languages",
                 "frameworks",
@@ -68,13 +71,19 @@ Resume:
                 "infrastructure",
                 "concepts",
             ):
-                result["skills"].setdefault(key, [])
-            result.setdefault("location", "")
-            result.setdefault("experience_level", "")
+                values = result["skills"].get(key) or []
+                if not isinstance(values, list):
+                    values = [values]
+                result["skills"][key] = [
+                    value.strip() for value in values if isinstance(value, str) and value.strip()
+                ]
+            for field in ("location", "experience_level", "name", "email"):
+                if not isinstance(result.get(field), str):
+                    result[field] = ""
             return result
-        except Exception as e:
-            last_error = e
-            print(f"[resume_parser] Attempt {attempt}/{retries} failed: {e}")
+        except (GroqError, ValueError, TypeError, RuntimeError, OSError) as e:
+            last_error = type(e).__name__
+            print(f"[resume_parser] Attempt {attempt}/{retries} failed: {last_error}")
 
     raise RuntimeError(f"Failed to parse resume after {retries} attempts: {last_error}")
 

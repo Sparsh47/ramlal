@@ -1,26 +1,28 @@
-#!/root/ramlal/.venv/bin/python
+#!/usr/bin/env python3
+import argparse
+import logging
 import os
 import sys
 import time
-import traceback
-from datetime import datetime
+from datetime import datetime, timezone
 
 # ── Fix import paths so cron can find lib/ and config/ ───────────────────────
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, BASE_DIR)
 
 from config.resume_parser import parse_resume
-from config.tinyfish_client import fetch_job_details, search_jobs
+from config.tinyfish_client import fetch_job_details, normalize_url, search_jobs
 from lib.db import get_existing_urls_db, materialize_resume, save_to_db
 from lib.job_scorer import score_all_jobs, score_job
 from lib.query_builder import build_search_queries
 
+logger = logging.getLogger(__name__)
 RESUME_PATH = os.path.join(BASE_DIR, "resume.pdf")
 
 
 def log(msg: str):
     """Print with a UTC timestamp prefix — makes cron.log easy to read."""
-    print(f"[{datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')} UTC] {msg}", flush=True)
+    print(f"[{datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S')} UTC] {msg}", flush=True)
 
 
 def check_env():
@@ -30,7 +32,7 @@ def check_env():
         if not os.getenv(var):
             missing.append(var)
     if missing:
-        raise EnvironmentError(f"Missing required env vars: {', '.join(missing)}")
+        raise OSError(f"Missing required env vars: {', '.join(missing)}")
     materialize_resume(RESUME_PATH)
     if not os.path.exists(RESUME_PATH):
         raise FileNotFoundError(
@@ -39,7 +41,7 @@ def check_env():
 
 
 def run():
-    start = datetime.utcnow()
+    start = datetime.now(timezone.utc)
     log("=" * 60)
     log("Ramlal cron job started")
     log("=" * 60)
@@ -67,7 +69,7 @@ def run():
     # ── Step 3: Search for jobs ───────────────────────────────────────────────
     log("Searching for jobs...")
     all_jobs = []
-    seen_urls = get_existing_urls_db()
+    seen_urls = {normalize_url(url) for url in get_existing_urls_db()}
     log(f"Loaded {len(seen_urls)} existing URLs from DB (will skip duplicates)")
 
     search_errors = 0
@@ -81,16 +83,19 @@ def run():
                     all_jobs.append(job)
                     new_for_query += 1
             log(f"  [{i}/{len(queries)}] '{query}' → {new_for_query} new jobs")
-        except Exception as e:
+        except (RuntimeError, OSError, ValueError) as e:
             search_errors += 1
             log(f"  [{i}/{len(queries)}] Search failed: {e}")
-        time.sleep(13)
+        if i < len(queries):
+            time.sleep(13)
 
     log(
         f"Search complete — {len(all_jobs)} new unique listings "
         f"({search_errors} query errors)"
     )
 
+    if search_errors == len(queries):
+        raise RuntimeError("All searches failed")
     if not all_jobs:
         log("No new jobs found. Exiting early.")
         _print_summary(start, 0, 0, 0)
@@ -99,6 +104,8 @@ def run():
     # ── Step 4: Phase 1 quick scoring ─────────────────────────────────────────
     log("Phase 1 — quick scoring on snippets...")
     quick_scored = score_all_jobs(all_jobs, resume_data)
+    if not quick_scored:
+        raise RuntimeError("All scoring requests failed")
     top_jobs = [j for j in quick_scored if j.get("score", 0) >= 6]
     log(f"Phase 1 complete — {len(top_jobs)}/{len(all_jobs)} jobs scored >= 6")
 
@@ -114,11 +121,13 @@ def run():
     fetch_fail = 0
 
     for i, job in enumerate(top_jobs, 1):
+        fetched = False
         try:
             log(f"  [{i}/{len(top_jobs)}] {job.get('url', '?')}")
             fetch_result = fetch_job_details(job["url"])
 
-            if fetch_result["fetch_success"]:
+            fetched = fetch_result["fetch_success"]
+            if fetched:
                 job["snippet"] = fetch_result["content"][:3000]
                 rescored = score_job(job, resume_data)
                 rescored["auto_apply_ready"] = True
@@ -130,7 +139,7 @@ def run():
                 else:
                     log(f"    ✗ score={rescored.get('score')} → below threshold")
             else:
-                rescored = score_job(job, resume_data)
+                rescored = job.copy()
                 rescored["auto_apply_ready"] = False
                 rescored["scored_on"] = "snippet"
                 fetch_fail += 1
@@ -141,11 +150,11 @@ def run():
                     )
                 else:
                     log(f"    ✗ score={rescored.get('score')} → below threshold")
-        except Exception as e:
-            log(f"    ERROR processing job: {e}")
-            traceback.print_exc()
+        except Exception:
+            logger.exception("Could not process job %d of %d", i, len(top_jobs))
 
-        time.sleep(3)
+        if i < len(top_jobs) and fetched:
+            time.sleep(3)
 
     log(f"Phase 2 complete — {fetch_ok} full fetches, {fetch_fail} snippet fallbacks")
     log(f"{len(final_jobs)} high-quality jobs to save")
@@ -161,7 +170,7 @@ def run():
 
 
 def _print_summary(start: datetime, found: int, phase1: int, saved: int):
-    elapsed = (datetime.utcnow() - start).seconds
+    elapsed = (datetime.now(timezone.utc) - start).seconds
     mins, secs = divmod(elapsed, 60)
     log("=" * 60)
     log(f"Run complete in {mins}m {secs}s")
@@ -172,9 +181,18 @@ def _print_summary(start: datetime, found: int, phase1: int, saved: int):
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument(
+        "--sync", action="store_true",
+        help="Refresh the shared catalog and score jobs for onboarded users",
+    )
+    args = parser.parse_args()
     try:
-        run()
-    except Exception as e:
-        log(f"FATAL ERROR: {e}")
-        traceback.print_exc()
-        sys.exit(1)
+        if args.sync:
+            from lib.sync import sync_all
+
+            sync_all()
+        else:
+            run()
+    except (OSError, RuntimeError, ValueError) as error:
+        sys.exit(f"FATAL ERROR: {error}")

@@ -1,15 +1,24 @@
 import os
+from functools import lru_cache
 
-from groq import Groq
 from dotenv import load_dotenv
+from groq import Groq
 
 load_dotenv()
 
 GROQ_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
-client = Groq(api_key=os.getenv("GROQ_API_KEY"))
+
+
+@lru_cache(maxsize=1)
+def _client() -> Groq:
+    key = os.getenv("GROQ_API_KEY")
+    if not key:
+        raise RuntimeError("Set GROQ_API_KEY to enable Groq requests")
+    return Groq(api_key=key, timeout=30, max_retries=1)
+
 
 def ask_hermes(prompt: str, system: str = "You are a helpful assistant") -> str:
-    response = client.chat.completions.create(
+    response = _client().chat.completions.create(
         model=GROQ_MODEL,
         messages=[
             {
@@ -23,4 +32,6 @@ def ask_hermes(prompt: str, system: str = "You are a helpful assistant") -> str:
         ]
     )
 
-    return response.choices[0].message.content
+    if not response.choices or not response.choices[0].message.content:
+        raise ValueError("Groq returned no content")
+    return response.choices[0].message.content.strip()
