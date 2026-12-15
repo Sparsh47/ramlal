@@ -48,16 +48,41 @@ Each score uses the best of the account’s résumé versions. The local scorer 
 
 ## Sync and integrations
 
-FastAPI runs the durable queue and checks for daily work once a minute. Set `RAMLAL_SYNC_INTERVAL_HOURS` to 1–8760 hours, default 24, or 0 to disable scheduling. Use **Sync jobs** or run `.venv/bin/python main.py --sync` to explicitly refresh the shared catalog and score all onboarded accounts from the CLI. Normal sync reuses each source for an hour. Feed workers use independent leases, bounded retries, provider cooldowns and an eight-second batch deadline. Previously ingested listings survive a failed fetch. Server-sent events deliver per-account progress. The inbox holds new results for an explicit click.
+FastAPI runs the durable queue and checks for daily work once a minute. Set `RAMLAL_SYNC_INTERVAL_HOURS` to 1–8760 hours, default 24, or 0 to disable scheduling. Use **Sync jobs** to refresh the catalog and score the current account. Run `.venv/bin/python main.py --sync` to force a shared fetch and score all onboarded accounts from the CLI. Normal sync reuses each source for an hour. Feed workers use independent leases, bounded retries, provider cooldowns and a 24-second fetch deadline across six workers. Previously ingested listings survive a failed fetch. Server-sent events deliver per-account progress. The inbox holds new results for an explicit click.
 
 | Integration | Choice and fallback |
 | --- | --- |
 | Remote OK, Arbeitnow, GitLab Greenhouse, Simplify | Direct public JSON avoids browser rendering and API keys. Allow `remoteok.com`, `www.arbeitnow.com`, `boards-api.greenhouse.io` and `raw.githubusercontent.com`. Each feed can succeed independently. Simplify contributes up to 100 recent active new-grad listings with limited metadata. |
+| Ashby, Greenhouse, Lever | Public posting APIs provide full descriptions in a single board request. Allow `api.ashbyhq.com`, `boards-api.greenhouse.io` and `api.lever.co`. |
+| Workday, SmartRecruiters | Use the employer portal’s public listing search and the public postings API at `api.smartrecruiters.com`. Allow the configured Workday hosts, initially `nvidia.wd5.myworkdayjobs.com` and `adobe.wd5.myworkdayjobs.com`. Coverage depends on each portal. These summaries can lack full descriptions, so matching uses available fields. |
+| LinkedIn and Wellfound discovery | Optional self-hosted SearXNG JSON search returns indexed job links and snippets. Only links to individual listings on the selected site are accepted. No account login, browser, résumé or user preference is sent to search. |
 | PostgreSQL, PyMuPDF, scoring and tailoring | Local queries and computation keep private data off third-party servers during normal use. |
 | Lever and Greenhouse job detail | The original discovery CLI prefers native structured descriptions from `api.lever.co` and `boards-api.greenhouse.io`. It keeps the search snippet if content is unavailable. |
 | Wellfound and LinkedIn | Optional local Playwright MCP handles client-rendered descriptions in the original discovery workflow. Wellfound tries rendering first, then direct extraction. LinkedIn prefers static extraction. If a provider blocks requests or rate-limits the renderer, the original search snippet remains available. |
 
 Canonical URLs and matching company, title, location and sufficiently detailed normalized content identify syndicated jobs. Distinct requisitions with similar short descriptions stay separate. A publication date advancing by at least seven days from the same provider can count as a repost. The UI flags listings at 30 days or two reposts.
+
+### Configure shared discovery
+
+The default sync keeps the four original feeds and checks these additional employer boards. It takes up to 40 listings per added board, sorted by publication date when available. Workday uses the first page of 20. These are selected employers, not an index of every company using each platform.
+
+| Provider | Default employer identifiers |
+| --- | --- |
+| Ashby | `linear`, `ramp` |
+| Greenhouse | `cloudflare`, `figma`, plus the original `gitlab` feed |
+| Lever | `spotify`, `zoox` |
+| SmartRecruiters | `Visa`, `BoschGroup` |
+| Workday | `nvidia.wd5/NVIDIAExternalCareerSite`, `adobe.wd5/external_experienced` |
+
+Set `RAMLAL_BOARDS` to a JSON object mapping provider names to board identifiers and display names. Each supplied provider replaces its default list. Omit a provider to keep its defaults or use an empty object to disable its extra boards. The four original feeds always remain enabled. Use the case-sensitive identifier from the careers URL. For Workday, combine the tenant and cluster before `.myworkdayjobs.com` with the site name, omitting locale segments such as `en-US`. Use only public portals that permit this access.
+
+```sh
+heroku config:set RAMLAL_BOARDS='{"Ashby":{"linear":"Linear","ramp":"Ramp","handshake":"Handshake"}}'
+```
+
+To include LinkedIn and Wellfound, set `RAMLAL_SEARXNG_URL` to the base URL of a trusted [SearXNG](https://docs.searxng.org/) instance reachable from the backend. Enable `json` under `search.formats` and use search engines that permit your use. Set `RAMLAL_SEARCH_QUERY` to a public phrase, default `software engineer`. Each refresh issues one site-restricted search per site. Coverage depends on indexed results. Leave the URL blank to skip both. Existing TinyFish credentials are used only by the original CLI.
+
+For Heroku Scheduler, first verify the new backend release and run `heroku run "python main.py --sync"` once. Check the per-board counts in the output. If using an external scheduler instead of the web process, schedule `python main.py --sync` and set `RAMLAL_SYNC_INTERVAL_HOURS=0`. The original `python main.py` command still writes to the separate legacy tables. A sleeping web dyno cannot run the built-in timer.
 
 ### Optional browser MCP
 
@@ -89,7 +114,7 @@ Use a local test database. The workspace tests use disposable accounts and listi
 
 ```sh
 .venv/bin/python -m lib.migrate up
-.venv/bin/python -m unittest -v test_workspace test_matching test_tailoring
+.venv/bin/python -m unittest -v test_boards test_workspace test_matching test_tailoring
 .venv/bin/python test_agent_db.py
 .venv/bin/python -m pip install ruff mypy
 .venv/bin/ruff check --target-version py310 .

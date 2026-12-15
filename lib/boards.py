@@ -1,0 +1,299 @@
+"""Employer boards and optional public search. No account data enters these requests."""
+
+import json
+import logging
+import os
+import re
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from hashlib import sha256
+from urllib.parse import quote, urlsplit
+
+import requests
+
+from config.tinyfish_client import is_individual_listing, normalize_url
+
+log = logging.getLogger(__name__)
+
+# Values are display names. Keys are public board identifiers, never arbitrary URLs.
+DEFAULT_BOARDS = {
+    "Ashby": {"linear": "Linear", "ramp": "Ramp"},
+    "Greenhouse": {"cloudflare": "Cloudflare", "figma": "Figma"},
+    "Lever": {"spotify": "Spotify", "zoox": "Zoox"},
+    "SmartRecruiters": {"Visa": "Visa", "BoschGroup": "Bosch"},
+    "Workday": {
+        "nvidia.wd5/NVIDIAExternalCareerSite": "NVIDIA",
+        "adobe.wd5/external_experienced": "Adobe",
+    },
+}
+_ENDPOINTS = {
+    "Ashby": "https://api.ashbyhq.com/posting-api/job-board/{}",
+    "Greenhouse": "https://boards-api.greenhouse.io/v1/boards/{}/jobs?content=true",
+    "Lever": "https://api.lever.co/v0/postings/{}?mode=json",
+    "SmartRecruiters": "https://api.smartrecruiters.com/v1/companies/{}/postings?limit=40",
+}
+_SEARCH = {"LinkedIn": "www.linkedin.com/jobs/view", "Wellfound": "wellfound.com/jobs"}
+_FIELDS = {
+    "Ashby": "jobs",
+    "Greenhouse": "jobs",
+    "SmartRecruiters": "content",
+    "Workday": "jobPostings",
+    "LinkedIn": "results",
+    "Wellfound": "results",
+}
+
+
+@dataclass(frozen=True)
+class Board:
+    provider: str
+    company: str
+    token: str
+    url: str
+
+
+def _endpoint(provider: str, token: str) -> str | None:
+    if provider == "Workday":
+        match = re.fullmatch(r"([a-z0-9-]+)\.(wd\d+)/([\w-]+)", token, re.ASCII)
+        if match:
+            tenant, cluster, site = match.groups()
+            return f"https://{tenant}.{cluster}.myworkdayjobs.com/wday/cxs/{tenant}/{site}/jobs"
+    elif re.fullmatch(r"[\w-]+(?:\.[\w-]+)*", token, re.ASCII):
+        return _ENDPOINTS[provider].format(token)
+    return None
+
+
+def configured_boards() -> dict[str, Board]:
+    boards = {}
+    try:
+        overrides = json.loads(os.getenv("RAMLAL_BOARDS", "{}"))
+        if not isinstance(overrides, dict):
+            raise TypeError
+    except (TypeError, ValueError):
+        log.warning("Invalid RAMLAL_BOARDS JSON, using defaults")
+        overrides = {}
+    for provider, defaults in DEFAULT_BOARDS.items():
+        companies = overrides.get(provider, defaults)
+        if not isinstance(companies, dict):
+            log.warning("Invalid %s board map, using defaults", provider)
+            companies = defaults
+        for token, name in companies.items():
+            if provider == "Greenhouse" and token == "gitlab":
+                continue  # Already included under its original feed name.
+            endpoint = _endpoint(provider, token)
+            if not endpoint or not isinstance(name, str) or not name.strip():
+                log.warning("Skipping an invalid %s board", provider)
+                continue
+            boards[f"{provider}/{token}"] = Board(
+                provider, name.strip(), token, endpoint
+            )
+
+    # Only an operator-configured, JSON-enabled SearXNG instance receives searches.
+    base = os.getenv("RAMLAL_SEARXNG_URL", "").strip().rstrip("/")
+    if base:
+        try:
+            parts = urlsplit(base)
+            if (
+                parts.scheme not in {"https", "http"}
+                or not parts.hostname
+                or parts.username
+            ):
+                raise ValueError
+        except ValueError:
+            log.warning("Invalid RAMLAL_SEARXNG_URL, skipping search")
+            return boards
+        query = os.getenv("RAMLAL_SEARCH_QUERY", "").strip() or "software engineer"
+        key = sha256(query.encode()).hexdigest()[:12]
+        for site, path in _SEARCH.items():
+            boards[f"{site}/{key}"] = Board(
+                site, "", f"{query} site:{path}", f"{base}/search"
+            )
+    return boards
+
+
+def fetch_rows(board: Board) -> list:
+    headers = {"User-Agent": "Ramlal/1.0 job catalog"}
+    provider = board.provider
+    if provider == "Workday":
+        # CXS exposes listings in pages of at most 20. Only request the newest page.
+        origin = "https://" + urlsplit(board.url).netloc
+        headers["Origin"] = origin
+        headers["Referer"] = origin + "/" + board.token.split("/")[1]
+        response = requests.post(
+            board.url,
+            headers=headers,
+            timeout=(2, 4),
+            allow_redirects=False,
+            json={"appliedFacets": {}, "limit": 20, "offset": 0, "searchText": ""},
+        )
+    else:
+        params = {"q": board.token, "format": "json"} if provider in _SEARCH else None
+        response = requests.get(
+            board.url,
+            headers=headers,
+            params=params,
+            timeout=(2, 4),
+            allow_redirects=False,
+        )
+    response.raise_for_status()
+    if response.is_redirect:
+        raise ValueError("Unexpected board redirect")
+    data = response.json()
+    rows = (
+        data.get(_FIELDS[provider])
+        if isinstance(data, dict) and provider in _FIELDS
+        else data
+    )
+    if not isinstance(rows, list):
+        raise TypeError("Unexpected board response")
+    return rows
+
+
+def _str(value):
+    return value.strip() if isinstance(value, str) else ""
+
+
+def _obj(value):
+    return value if isinstance(value, dict) else {}
+
+
+def _search_result(provider: str, row: dict) -> dict | None:
+    raw = _str(row.get("url"))
+    if urlsplit(raw).hostname == "www.wellfound.com":
+        raw = urlsplit(raw)._replace(netloc="wellfound.com").geturl()
+    url = normalize_url(raw)
+    host = _SEARCH[provider].partition("/")[0]
+    if urlsplit(url).hostname != host or not is_individual_listing(url):
+        return None
+    title = re.sub(
+        r"\s*[|–-]\s*(LinkedIn|Wellfound.*|AngelList.*)$",
+        "",
+        _str(row.get("title")),
+        flags=re.IGNORECASE,
+    )
+    company, location = "", ""
+    if provider == "LinkedIn" and " hiring " in title:
+        company, title = title.split(" hiring ", 1)
+        title, _, location = title.partition(" in ")
+    elif " at " in title:
+        title, company = title.rsplit(" at ", 1)
+        company, _, location = company.partition(" • ")
+    return {
+        "title": title,
+        "company_name": company or "Company undisclosed",
+        "url": url,
+        "location": location,
+        "description": row.get("content"),
+        "created_at": row.get("publishedDate"),
+    }
+
+
+def _workday_date(raw, now: datetime) -> str | None:
+    label = _str(raw).lower()
+    if label == "posted today":
+        return now.date().isoformat()
+    if label == "posted yesterday":
+        return (now.date() - timedelta(days=1)).isoformat()
+    days = re.fullmatch(r"posted (\d{1,4})\+? days? ago", label)
+    if days:
+        return (now.date() - timedelta(days=int(days[1]))).isoformat()
+    return None
+
+
+def _adapt(board: Board, row: dict, now: datetime) -> dict | None:
+    """Map provider fields to the same input format as the original job feeds."""
+    provider = board.provider
+    if provider in _SEARCH:
+        return _search_result(provider, row)
+    job: dict = {"title": row.get("title"), "company_name": board.company}
+    if provider == "Ashby":
+        if row.get("isListed") is False:
+            return None
+        job.update(
+            url=row.get("jobUrl") or row.get("applyUrl"),
+            location=row.get("location"),
+            remote=row.get("isRemote") is True or row.get("workplaceType") == "Remote",
+            description=row.get("descriptionHtml") or row.get("descriptionPlain"),
+            created_at=row.get("publishedAt"),
+        )
+    elif provider == "Greenhouse":
+        job.update(
+            url=row.get("absolute_url"),
+            location=_obj(row.get("location")).get("name"),
+            description=row.get("content"),
+            created_at=row.get("first_published"),
+            remote=board.token == "gitlab",
+        )
+    elif provider == "Lever":
+        sections = [_str(row.get("description")) or _str(row.get("descriptionPlain"))]
+        if isinstance(row.get("lists"), list):
+            for section in row["lists"]:
+                sections.extend(
+                    [_str(_obj(section).get(k)) for k in ("text", "content")]
+                )
+        sections.append(_str(row.get("additional")) or _str(row.get("additionalPlain")))
+        created = row.get("createdAt")
+        job.update(
+            title=row.get("text"),
+            url=row.get("hostedUrl") or row.get("applyUrl"),
+            location=_obj(row.get("categories")).get("location"),
+            remote=row.get("workplaceType") == "remote",
+            description="<br>".join(sections),
+            created_at=created / 1000 if isinstance(created, (int, float)) else created,
+            salary=row.get("salaryDescriptionPlain"),
+        )
+    elif provider == "SmartRecruiters":
+        location = _obj(row.get("location"))
+        posting = _str(row.get("postingUrl"))
+        identifier = str(row.get("id", ""))
+        if not posting and re.fullmatch(r"\d+", identifier):
+            posting = f"https://jobs.smartrecruiters.com/{board.token}/{identifier}"
+        job.update(
+            title=row.get("name"),
+            url=posting,
+            created_at=row.get("releasedDate"),
+            location=location.get("fullLocation")
+            or ", ".join(
+                filter(
+                    None, (_str(location.get(k)) for k in ("city", "region", "country"))
+                )
+            ),
+            remote=location.get("remote") is True or location.get("type") == "REMOTE",
+            description=", ".join(
+                filter(
+                    None,
+                    (
+                        _str(_obj(row.get(k)).get("label"))
+                        for k in (
+                            "department",
+                            "function",
+                            "typeOfEmployment",
+                            "experienceLevel",
+                        )
+                    ),
+                )
+            ),
+        )
+    elif provider == "Workday":
+        path = _str(row.get("externalPath"))
+        if not path.startswith("/job/") or ".." in path.split("/"):
+            return None
+        host, site = board.token.split("/")
+        job.update(
+            url=f"https://{host}.myworkdayjobs.com/{site}{quote(path, safe='/%-_.~')}",
+            location=row.get("locationsText"),
+            created_at=_workday_date(row.get("postedOn"), now),
+        )
+    if re.search(r"\bremote\b", _str(job.get("location")), re.IGNORECASE):
+        job["remote"] = True
+    return job
+
+
+def board_rows(board: Board, rows: list, now: datetime):
+    for row in rows:
+        if isinstance(row, dict):
+            try:
+                job = _adapt(board, row, now)
+            except (ValueError, TypeError, OverflowError):
+                continue
+            if job:
+                yield job

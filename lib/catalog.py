@@ -13,27 +13,34 @@ from lxml import html as document
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 
-from config.tinyfish_client import normalize_url
+from config.tinyfish_client import is_individual_listing, normalize_url
+from lib.boards import Board, board_rows, configured_boards, fetch_rows
 from lib.db import SessionLocal, utc_now
 from lib.dedup import merge_listings
 from lib.models import FeedState
 
 log = logging.getLogger(__name__)
 
-FEEDS = {
+FEEDS: dict[str, str | Board] = {
     "Remote OK": "https://remoteok.com/api",
     "Arbeitnow": "https://www.arbeitnow.com/api/job-board-api",
-    "GitLab": "https://boards-api.greenhouse.io/v1/boards/gitlab/jobs?content=true",
+    "GitLab": Board(
+        "Greenhouse",
+        "GitLab",
+        "gitlab",
+        "https://boards-api.greenhouse.io/v1/boards/gitlab/jobs?content=true",
+    ),
     "Simplify": (
         "https://raw.githubusercontent.com/SimplifyJobs/New-Grad-Positions/"
         "dev/.github/scripts/listings.json"
     ),
+    **configured_boards(),
 }
 
 
 # All callers share this bound. Timed-out workers can never write delayed results.
-_WORKERS = ThreadPoolExecutor(max_workers=4, thread_name_prefix="feed")
-_BATCH_SECONDS = 8
+_WORKERS = ThreadPoolExecutor(max_workers=6, thread_name_prefix="feed")
+_BATCH_SECONDS = 24
 _COOLDOWN = timedelta(minutes=1)
 
 
@@ -81,7 +88,7 @@ def _listing(source: str, row: dict) -> dict | None:
     url = normalize_url(_text(row.get("url")))
     location = _text(row.get("location"))
     remote = row.get("remote") is True
-    salary = ""
+    salary = _text(row.get("salary"))
     description = _description(row.get("description"))
     posted = row.get("created_at")
 
@@ -93,14 +100,6 @@ def _listing(source: str, row: dict) -> dict | None:
         low, high = row.get("salary_min"), row.get("salary_max")
         if type(low) is int and type(high) is int and 0 < low <= high:
             salary = f"${low:,} – ${high:,}"
-    elif source == "GitLab":
-        url = normalize_url(_text(row.get("absolute_url")))
-        company = "GitLab"
-        place = row.get("location")
-        location = _text(place.get("name")) if isinstance(place, dict) else ""
-        description = _description(row.get("content"))
-        posted = row.get("first_published")
-        remote = True
     elif source == "Simplify":
         location = _join(row.get("locations"))
         remote = bool(re.search(r"\bremote\b", location, re.IGNORECASE))
@@ -126,11 +125,13 @@ def _listing(source: str, row: dict) -> dict | None:
         "source": source,
         "posted_at": _date(posted),
         "snippet": description,
-        "auto_apply_ready": source == "GitLab" and len(description) >= 300,
+        "auto_apply_ready": source in {"GitLab", "Lever", "Greenhouse"}
+        and is_individual_listing(url)
+        and len(description) >= 300,
     }
 
 
-def _fetch(source: str, url: str) -> list[dict]:
+def _original_rows(source: str, url: str) -> list:
     response = requests.get(
         url,
         headers={"User-Agent": "Ramlal/1.0 job catalog"},
@@ -139,7 +140,7 @@ def _fetch(source: str, url: str) -> list[dict]:
     response.raise_for_status()
     rows = response.json()
     if isinstance(rows, dict):
-        rows = rows.get("jobs" if source == "GitLab" else "data")
+        rows = rows.get("data")
     if not isinstance(rows, list):
         raise TypeError("Unexpected job feed format")
     if source == "Simplify":
@@ -155,16 +156,35 @@ def _fetch(source: str, url: str) -> list[dict]:
             key=lambda row: _date(row.get("date_posted")) or datetime.min,
             reverse=True,
         )[:100]
+    return rows
+
+
+def _fetch(source: str, feed: str | Board) -> list[dict]:
+    if isinstance(feed, Board):
+        raw = fetch_rows(feed)
+        if not raw:
+            return []
+        rows = list(board_rows(feed, raw, utc_now()))
+        if source != "GitLab":
+            source = feed.provider
+            # Some boards return their entire history in arbitrary order.
+            rows.sort(
+                key=lambda r: _date(r.get("created_at")) or datetime.min, reverse=True
+            )
+    else:
+        rows = _original_rows(source, feed)
     jobs = []
     for row in rows:
         if not isinstance(row, dict):
             continue
         try:
             job = _listing(source, row)
-        except (ValueError, TypeError, document.etree.LxmlError):
+        except (ValueError, TypeError, OverflowError, document.etree.LxmlError):
             continue
         if job:
             jobs.append(job)
+            if isinstance(feed, Board) and source != "GitLab" and len(jobs) >= 40:
+                break
     if not jobs:
         raise ValueError("No valid job listings")
     return jobs
@@ -180,9 +200,7 @@ def _retry_time(header: str | None) -> datetime | None:
     try:
         if header.strip().isdigit():
             return utc_now() + timedelta(seconds=int(header))
-        return (
-            parsedate_to_datetime(header).astimezone(UTC).replace(tzinfo=None)
-        )
+        return parsedate_to_datetime(header).astimezone(UTC).replace(tzinfo=None)
     except (ValueError, TypeError, OverflowError):
         return None
 
@@ -190,6 +208,8 @@ def _retry_time(header: str | None) -> datetime | None:
 def _fetch_with_retries(
     source: str, deadline: float
 ) -> tuple[list[dict], datetime | None]:
+    # Reserve time for subsequent boards when one service repeatedly times out.
+    retry_deadline = min(deadline, time.monotonic() + 8)
     for attempt in range(3):
         if time.monotonic() >= deadline:
             break
@@ -215,7 +235,8 @@ def _fetch_with_retries(
         except (requests.ConnectionError, requests.Timeout):
             pass
         pause = 0.3 * (2**attempt)
-        if attempt == 2 or time.monotonic() + pause >= deadline:
+        # A request can use up to two seconds to connect and four to read.
+        if attempt == 2 or time.monotonic() + pause + 6 > retry_deadline:
             break
         time.sleep(pause)
     return [], utc_now() + _COOLDOWN
@@ -246,6 +267,9 @@ def _claim_feeds(started: datetime, lease_until: datetime, force: bool):
             else:
                 state.lease_until = lease_until
                 owned.append(state.source)
+    # Give established feeds a slot even if many extra boards have been configured.
+    order = {name: i for i, name in enumerate(FEEDS)}
+    owned.sort(key=order.__getitem__)
     return owned, waiting, cached
 
 
@@ -260,10 +284,12 @@ def _publish(
         if jobs:
             unique = {job["url"]: job for job in jobs}
             _store(db, [unique[url] for url in sorted(unique)])
+        if retry_at is None:
+            # A valid empty board should not be fetched again for every account.
             state.refreshed_at = utc_now()
         state.retry_after = retry_at
         state.lease_until = None
-        return bool(jobs)
+        return retry_at is None
 
 
 def refresh_catalog(progress, force: bool = False) -> int:
@@ -282,7 +308,11 @@ def refresh_catalog(progress, force: bool = False) -> int:
         nonlocal completed, successful
         completed += 1
         successful += int(ok)
-        progress(completed, len(FEEDS), f"{source} · {detail}")
+        feed = FEEDS[source]
+        label = (
+            feed.provider if isinstance(feed, Board) and not feed.company else source
+        )
+        progress(completed, len(FEEDS), f"{label} · {detail}")
 
     for source, ok in cached.items():
         report(source, ok, "recent listings" if ok else "on cooldown")

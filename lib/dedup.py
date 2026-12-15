@@ -1,6 +1,7 @@
 """Resolve listing identity without moving private matches between job IDs."""
 
 import hashlib
+import re
 import unicodedata
 from collections import defaultdict
 from datetime import timedelta
@@ -20,6 +21,12 @@ _TRACKING = {"gclid", "fbclid", "gh_src", "lever-source", "lever-origin"}
 def _canonical(url):
     url = normalize_url(url)
     parts = urlsplit(url)
+    # Ashby feeds and aggregators alternate between the job and application links.
+    if parts.hostname == "jobs.ashbyhq.com" and re.fullmatch(
+        r"/[\w.-]+/[\w-]+(?:/application)?/?", parts.path
+    ):
+        path = parts.path.rstrip("/").removesuffix("/application")
+        return f"https://jobs.ashbyhq.com{path}"
     # Keep unknown query parameters and fragments. Many boards use them as IDs.
     params = []
     for item in parts.query.split("&"):
@@ -107,12 +114,19 @@ def merge_listings(db, jobs):
 
     db.execute(text("SELECT pg_advisory_xact_lock(hashtext('ramlal:catalog-write'))"))
     fingerprints = {row["fingerprint"] for row in batch.values() if row["fingerprint"]}
-    aliases = select(ListingAlias.job_id).where(ListingAlias.url.in_(batch.keys()))
+    # Pre-existing Simplify rows may have been stored with the application suffix.
+    lookup = set(batch)
+    lookup.update(
+        url + "/application"
+        for url in batch
+        if url.startswith("https://jobs.ashbyhq.com/")
+    )
+    aliases = select(ListingAlias.job_id).where(ListingAlias.url.in_(lookup))
     existing = db.scalars(
         select(Listing).where(
             or_(
                 Listing.id.in_(aliases),
-                Listing.url.in_(batch.keys()),
+                Listing.url.in_(lookup),
                 Listing.fingerprint.in_(fingerprints),
             )
         )
@@ -159,6 +173,8 @@ def merge_listings(db, jobs):
             previous = alias.posted_at if alias else listing.posted_at
             repost = (
                 same_source
+                # Workday's rolling "30+ days" estimate advances every day.
+                and source != "Workday"
                 and _advanced(previous, posted)
                 and _advanced(listing.posted_at, posted)
             )
@@ -170,7 +186,17 @@ def merge_listings(db, jobs):
             # Keep the original direct link unless its source reposted or an
             # authorized application URL supersedes a third-party aggregator.
             same_url = _canonical(listing.url) == url
-            primary = same_url and (same_source or listing.source == "Legacy")
+            employer_detail = listing.source == "Simplify" and source in {
+                "Ashby",
+                "Greenhouse",
+                "Lever",
+                "SmartRecruiters",
+                "Workday",
+                "GitLab",
+            }
+            primary = same_url and (
+                same_source or listing.source == "Legacy" or employer_detail
+            )
             if (
                 primary
                 or repost
