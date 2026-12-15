@@ -13,6 +13,7 @@ from lib import catalog
 from lib.boards import Board, configured_boards
 from lib.db import SessionLocal
 from lib.dedup import merge_listings
+from lib.job_access import requires_payment
 from lib.models import FeedState, Listing
 
 NOW = datetime(2026, 1, 20, 15)
@@ -37,6 +38,78 @@ class BoardTest(unittest.TestCase):
             self.assertFalse(send.call_args.kwargs["allow_redirects"])
             self.assertEqual(send.call_args.args[0], board.url)
             return jobs, send.call_args.kwargs
+
+    def test_exclude_paid_boards_even_when_syndicated(self):
+        self.assertNotIn("Remote OK", catalog.FEEDS)
+        for host in (
+            "remoteok.com",
+            "www.remoteok.io",
+            "jobs.flexjobs.com",
+            "remote.co",
+            "theladders.com",
+            "virtualvocations.com",
+        ):
+            self.assertTrue(
+                requires_payment("Simplify", f"https://{host}/jobs/123", "")
+            )
+        self.assertFalse(
+            requires_payment("Simplify", "https://remote.com/jobs/123", "")
+        )
+        with patch("lib.catalog.requests.get") as get:
+            get.return_value.json.return_value = [
+                {
+                    "title": "Developer",
+                    "url": "https://remoteok.com/remote-jobs/123",
+                    "company_name": "Test",
+                    "active": True,
+                    "is_visible": True,
+                }
+            ]
+            self.assertEqual(catalog._fetch("Simplify", catalog.FEEDS["Simplify"]), [])
+
+    def test_payment_notices(self):
+        url = "https://company.example/role"
+        for notice in (
+            "Pay $15 to apply",
+            "Payment required",
+            "Subscribe to apply",
+            "You must pay an application fee.",
+        ):
+            self.assertTrue(requires_payment("Legacy", url, notice), notice)
+        for notice in (
+            "Never pay to apply.",
+            "No subscription required to apply.",
+            "No payment required.",
+            "Paid internship",
+        ):
+            self.assertFalse(requires_payment("Legacy", url, notice), notice)
+
+    def test_exclude_fees_but_keep_paid_work(self):
+        rows = [
+            {
+                "title": "Paid internship",
+                "jobUrl": "https://jobs.ashbyhq.com/linear/1",
+                "descriptionPlain": "Paid leave. No application fee is required to apply.",
+                "isPaid": True,
+            },
+            {
+                "title": "Fee",
+                "jobUrl": "https://jobs.ashbyhq.com/linear/2",
+                "descriptionHtml": "<b>Paid subscription</b> required to apply.",
+            },
+            {
+                "title": "Flag",
+                "jobUrl": "https://jobs.ashbyhq.com/linear/3",
+                "requiresPayment": True,
+            },
+            {
+                "title": "Fee",
+                "jobUrl": "https://jobs.ashbyhq.com/linear/4",
+                "descriptionPlain": "Application fee: ₹500",
+            },
+        ]
+        jobs, _ = self.fetch("Ashby/linear", {"jobs": rows})
+        self.assertEqual([job["title"] for job in jobs], ["Paid internship"])
 
     def test_ashby(self):
         rows = [

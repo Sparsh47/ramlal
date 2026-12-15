@@ -12,6 +12,7 @@ from urllib.parse import quote, urlsplit
 import requests
 
 from config.tinyfish_client import is_individual_listing, normalize_url
+from lib.job_access import payment_flag
 
 log = logging.getLogger(__name__)
 
@@ -296,4 +297,5 @@ def board_rows(board: Board, rows: list, now: datetime):
             except (ValueError, TypeError, OverflowError):
                 continue
             if job:
+                job["requires_payment"] = payment_flag(row)
                 yield job

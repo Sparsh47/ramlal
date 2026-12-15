@@ -69,7 +69,11 @@ def score_account(user_id, revision, progress):
         )
         if not resumes:
             return 0
-        jobs = db.scalars(select(Listing).order_by(Listing.id)).all()
+        jobs = [
+            job
+            for job in db.scalars(select(Listing).order_by(Listing.id))
+            if not job.fee_gated
+        ]
         feedback = prepare_feedback(
             db.execute(
                 select(Match.feedback, Listing, Match.analysis)

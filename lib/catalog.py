@@ -17,12 +17,12 @@ from config.tinyfish_client import is_individual_listing, normalize_url
 from lib.boards import Board, board_rows, configured_boards, fetch_rows
 from lib.db import SessionLocal, utc_now
 from lib.dedup import merge_listings
+from lib.job_access import payment_flag, requires_payment
 from lib.models import FeedState
 
 log = logging.getLogger(__name__)
 
 FEEDS: dict[str, str | Board] = {
-    "Remote OK": "https://remoteok.com/api",
     "Arbeitnow": "https://www.arbeitnow.com/api/job-board-api",
     "GitLab": Board(
         "Greenhouse",
@@ -92,15 +92,7 @@ def _listing(source: str, row: dict) -> dict | None:
     description = _description(row.get("description"))
     posted = row.get("created_at")
 
-    if source == "Remote OK":
-        title = _text(row.get("position"))
-        company = _text(row.get("company"))
-        remote = True
-        posted = row.get("epoch") or row.get("date")
-        low, high = row.get("salary_min"), row.get("salary_max")
-        if type(low) is int and type(high) is int and 0 < low <= high:
-            salary = f"${low:,} – ${high:,}"
-    elif source == "Simplify":
+    if source == "Simplify":
         location = _join(row.get("locations"))
         remote = bool(re.search(r"\bremote\b", location, re.IGNORECASE))
         posted = row.get("date_posted")
@@ -174,6 +166,7 @@ def _fetch(source: str, feed: str | Board) -> list[dict]:
     else:
         rows = _original_rows(source, feed)
     jobs = []
+    excluded = False
     for row in rows:
         if not isinstance(row, dict):
             continue
@@ -182,10 +175,15 @@ def _fetch(source: str, feed: str | Board) -> list[dict]:
         except (ValueError, TypeError, OverflowError, document.etree.LxmlError):
             continue
         if job:
+            if payment_flag(row) or requires_payment(
+                source, job["url"], job["snippet"]
+            ):
+                excluded = True
+                continue
             jobs.append(job)
             if isinstance(feed, Board) and source != "GitLab" and len(jobs) >= 40:
                 break
-    if not jobs:
+    if not jobs and not excluded:
         raise ValueError("No valid job listings")
     return jobs
 

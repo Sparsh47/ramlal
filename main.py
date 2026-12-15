@@ -13,6 +13,7 @@ sys.path.insert(0, BASE_DIR)
 from config.resume_parser import parse_resume
 from config.tinyfish_client import fetch_job_details, normalize_url, search_jobs
 from lib.db import get_existing_urls_db, materialize_resume, save_to_db
+from lib.job_access import requires_payment
 from lib.job_scorer import score_all_jobs, score_job
 from lib.query_builder import build_search_queries
 
@@ -78,6 +79,8 @@ def run():
             results = search_jobs(query, num_results=5)
             new_for_query = 0
             for job in results:
+                if requires_payment("Legacy", job["url"], job.get("snippet") or ""):
+                    continue
                 if job["url"] not in seen_urls:
                     seen_urls.add(job["url"])
                     all_jobs.append(job)
@@ -128,6 +131,8 @@ def run():
 
             fetched = fetch_result["fetch_success"]
             if fetched:
+                if requires_payment("Legacy", job["url"], fetch_result["content"]):
+                    continue
                 job["snippet"] = fetch_result["content"][:3000]
                 rescored = score_job(job, resume_data)
                 rescored["auto_apply_ready"] = True

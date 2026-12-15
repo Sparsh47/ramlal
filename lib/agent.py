@@ -54,8 +54,11 @@ def _eligible(user_id: int):
 def eligible_job_ids(db, user_id: int) -> list[int]:
     """Capture only the supported, reviewed jobs present at confirmation."""
     _image(user_id)
-    query = _eligible(user_id).with_only_columns(Match.job_id, Listing.url)
-    return [job_id for job_id, url in db.execute(query) if is_supported(url)]
+    query = _eligible(user_id).with_only_columns(Match.job_id, Listing)
+    return [
+        job_id for job_id, listing in db.execute(query)
+        if is_supported(listing.url) and not listing.fee_gated
+    ]
 
 
 def eligible_count(db, user_id: int) -> int:
@@ -105,7 +108,7 @@ def _attempt(user_id: int, job_id: int, image: str) -> str:
             of=Match, skip_locked=True
         )
         row = db.execute(query).one_or_none()
-        if not row or not is_supported(row.Listing.url):
+        if not row or not is_supported(row.Listing.url) or row.Listing.fee_gated:
             return "skipped"
         match, listing, resume, name, email = row
         candidate = {"name": name, "email": email, "resume_text": resume.text}

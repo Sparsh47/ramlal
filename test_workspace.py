@@ -9,7 +9,7 @@ from sqlalchemy import delete
 
 from api.main import app
 from lib.db import SessionLocal
-from lib.models import Listing, User
+from lib.models import Listing, Match, User
 
 
 class WorkspaceTest(unittest.TestCase):
@@ -47,6 +47,29 @@ class WorkspaceTest(unittest.TestCase):
         return next(
             item for item in client.get("/api/jobs").json() if item["id"] == self.job_id
         )
+
+    @patch("lib.sync.refresh_catalog", return_value=1)
+    def test_fee_gated_history(self, _refresh):
+        user_id = self.a.get("/api/me").json()["id"]
+        with SessionLocal.begin() as db:
+            db.get(Listing, self.job_id).source = "Remote OK"
+        self.a.post("/api/resume", data={"label": "Dev", "text": "Python developer"})
+        self.assertTrue(
+            self.a.put("/api/preferences", json={"roles": ["Developer"]}).json()[
+                "onboarded"
+            ]
+        )
+        with SessionLocal.begin() as db:
+            self.assertIsNone(db.get(Match, (user_id, self.job_id)))
+            # Existing unreviewed matches predate the filter.
+            db.add(Match(user_id=user_id, job_id=self.job_id))
+        self.assertNotIn(
+            self.job_id, [job["id"] for job in self.a.get("/api/jobs").json()]
+        )
+        for stage in ("Saved", "Applied"):
+            with SessionLocal.begin() as db:
+                db.get(Match, (user_id, self.job_id)).status = stage
+            self.assertEqual(self.job(self.a)["status"], stage)
 
     def test_private_settings(self):
         path = "/api/settings"

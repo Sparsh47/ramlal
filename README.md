@@ -52,7 +52,7 @@ FastAPI runs the durable queue and checks for daily work once a minute. Set `RAM
 
 | Integration | Choice and fallback |
 | --- | --- |
-| Remote OK, Arbeitnow, GitLab Greenhouse, Simplify | Direct public JSON avoids browser rendering and API keys. Allow `remoteok.com`, `www.arbeitnow.com`, `boards-api.greenhouse.io` and `raw.githubusercontent.com`. Each feed can succeed independently. Simplify contributes up to 100 recent active new-grad listings with limited metadata. |
+| Arbeitnow, GitLab Greenhouse, Simplify | Direct public JSON avoids browser rendering and API keys. Allow `www.arbeitnow.com`, `boards-api.greenhouse.io` and `raw.githubusercontent.com`. Each feed can succeed independently. Simplify contributes up to 100 recent active new-grad listings with limited metadata. |
 | Ashby, Greenhouse, Lever | Public posting APIs provide full descriptions in a single board request. Allow `api.ashbyhq.com`, `boards-api.greenhouse.io` and `api.lever.co`. |
 | Workday, SmartRecruiters | Use the employer portal’s public listing search and the public postings API at `api.smartrecruiters.com`. Allow the configured Workday hosts, initially `nvidia.wd5.myworkdayjobs.com` and `adobe.wd5.myworkdayjobs.com`. Coverage depends on each portal. These summaries can lack full descriptions, so matching uses available fields. |
 | LinkedIn and Wellfound discovery | Optional self-hosted SearXNG JSON search returns indexed job links and snippets. Only links to individual listings on the selected site are accepted. No account login, browser, résumé or user preference is sent to search. |
@@ -62,9 +62,15 @@ FastAPI runs the durable queue and checks for daily work once a minute. Set `RAM
 
 Canonical URLs and matching company, title, location and sufficiently detailed normalized content identify syndicated jobs. Distinct requisitions with similar short descriptions stay separate. A publication date advancing by at least seven days from the same provider can count as a repost. The UI flags listings at 30 days or two reposts.
 
+### Free applications
+
+Discovery excludes Remote OK and links to FlexJobs, Remote.co, The Ladders and Virtual Vocations, including links distributed by other feeds. It also skips listings with explicit payment flags or recognized applicant fee notices. Paid internships and free applications on sites with optional upgrades remain eligible. A fee disclosed only after a redirect or sign-in can still escape detection.
+
+After deployment, previously imported matches from excluded sources disappear from new recommendations. Saved jobs and application history remain available for reference. The agent skips excluded listings.
+
 ### Configure shared discovery
 
-The default sync keeps the four original feeds and checks these additional employer boards. It takes up to 40 listings per added board, sorted by publication date when available. Workday uses the first page of 20. These are selected employers, not an index of every company using each platform.
+The default sync keeps Arbeitnow, GitLab and Simplify and checks these additional employer boards. It takes up to 40 listings per added board, sorted by publication date when available. Workday uses the first page of 20. These are selected employers, not an index of every company using each platform.
 
 | Provider | Default employer identifiers |
 | --- | --- |
@@ -74,7 +80,7 @@ The default sync keeps the four original feeds and checks these additional emplo
 | SmartRecruiters | `Visa`, `BoschGroup` |
 | Workday | `nvidia.wd5/NVIDIAExternalCareerSite`, `adobe.wd5/external_experienced` |
 
-Set `RAMLAL_BOARDS` to a JSON object mapping provider names to board identifiers and display names. Each supplied provider replaces its default list. Omit a provider to keep its defaults or use an empty object to disable its extra boards. The four original feeds always remain enabled. Use the case-sensitive identifier from the careers URL. For Workday, combine the tenant and cluster before `.myworkdayjobs.com` with the site name, omitting locale segments such as `en-US`. Use only public portals that permit this access.
+Set `RAMLAL_BOARDS` to a JSON object mapping provider names to board identifiers and display names. Each supplied provider replaces its default list. Omit a provider to keep its defaults or use an empty object to disable its extra boards. Arbeitnow, GitLab and Simplify remain enabled. Use the case-sensitive identifier from the careers URL. For Workday, combine the tenant and cluster before `.myworkdayjobs.com` with the site name, omitting locale segments such as `en-US`. Use only public portals that permit this access.
 
 ```sh
 heroku config:set RAMLAL_BOARDS='{"Ashby":{"linear":"Linear","ramp":"Ramp","handshake":"Handshake"}}'

@@ -14,6 +14,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from lib.db import Base, utc_now
+from lib.job_access import requires_payment
 
 
 class User(Base):
@@ -72,6 +73,10 @@ class Listing(Base):
     auto_apply_ready: Mapped[bool] = mapped_column(default=False)
     reposts: Mapped[int] = mapped_column(default=0)
     fingerprint: Mapped[str | None] = mapped_column(index=True)
+
+    @property
+    def fee_gated(self) -> bool:
+        return requires_payment(self.source, self.url, self.snippet)
 
 
 class Match(Base):

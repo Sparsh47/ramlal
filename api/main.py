@@ -276,6 +276,8 @@ def get_jobs(
     return [
         job_data(*row)
         for row in db.execute(query.order_by(Match.score.desc(), Listing.id.desc()))
+        # Keep explicitly tracked applications and saved jobs available to their owner.
+        if row.Match.status != "New" or not row.Listing.fee_gated
     ]
 
 

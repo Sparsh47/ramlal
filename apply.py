@@ -41,6 +41,7 @@ from lib.db import (
     materialize_resume,
     utc_now,
 )
+from lib.job_access import requires_payment
 
 # ── Configuration ─────────────────────────────────────────────────────────────
 
@@ -376,7 +377,11 @@ def run(limit: int | None = None) -> None:
 
     # Fetch eligible jobs — only auto_apply_ready ones
     all_eligible = get_eligible_jobs()
-    jobs = [j for j in all_eligible if j.get("auto_apply_ready") and is_supported(j.get("url") or "")]
+    jobs = [
+        j for j in all_eligible
+        if j.get("auto_apply_ready") and is_supported(j.get("url") or "")
+        and not requires_payment("Legacy", j["url"], j.get("snippet") or "")
+    ]
 
     log(
         f"Found {len(all_eligible)} eligible jobs total, {len(jobs)} ready on supported platforms"
