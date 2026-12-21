@@ -1,17 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { BookmarkPlus, CalendarDays, MapPin, X } from 'lucide-react'
+import { clearFilters, experienceOptions } from './jobFilters'
 import './filters.css'
 
-const emptyFilters = {
-  query: '',
-  remote: false,
-  minScore: 0,
-  status: '',
-  days: 0,
-  location: '',
-  from: '',
-  to: '',
-}
 const statuses = ['New', 'Saved', 'Applied', 'Interviewing', 'Offer', 'Rejected', 'Dismissed']
 const periods = [
   [0, 'Any time'],
@@ -22,7 +13,7 @@ const periods = [
 
 export function Filters({ filters, setFilters, settings, change, onClose, notify }) {
   const panel = useRef(null)
-  const [draft, setDraft] = useState({ ...emptyFilters, ...filters })
+  const [draft, setDraft] = useState({ ...clearFilters, ...filters })
   const [range, setRange] = useState(Boolean(filters.from || filters.to))
   const [saving, setSaving] = useState(false)
   const [name, setName] = useState('')
@@ -58,7 +49,7 @@ export function Filters({ filters, setFilters, settings, change, onClose, notify
   }
 
   function apply(values) {
-    setFilters({ ...emptyFilters, ...values })
+    setFilters({ ...clearFilters, ...values })
     onClose()
   }
 
@@ -81,7 +72,7 @@ export function Filters({ filters, setFilters, settings, change, onClose, notify
     <form className="job-filters" ref={panel} onSubmit={submit} role="dialog" aria-label="Filter jobs">
       <div className="job-filters-header">
         <strong>Filters</strong>
-        <button type="button" onClick={() => apply(emptyFilters)}>
+        <button type="button" onClick={() => apply(clearFilters)}>
           Clear all
         </button>
         <button type="button" onClick={onClose} aria-label="Close filters">
@@ -128,6 +119,39 @@ export function Filters({ filters, setFilters, settings, change, onClose, notify
           ))}
         </select>
       </label>
+      <div role="group" aria-label="Experience">
+        <div className="job-filter-row">
+          Experience
+          <button
+            type="button"
+            className="job-filter-any"
+            aria-pressed={!draft.experience.length}
+            onClick={() => edit({ experience: [] })}
+          >
+            Any level
+          </button>
+        </div>
+        <div className="job-filter-experience">
+          {experienceOptions.map(([key, label]) => {
+            const active = draft.experience.includes(key)
+            return (
+              <button
+                type="button"
+                key={key}
+                aria-pressed={active}
+                onClick={() => edit({
+                  experience: active
+                    ? draft.experience.filter((level) => level !== key)
+                    : [...draft.experience, key],
+                })}
+              >
+                {label}
+              </button>
+            )
+          })}
+        </div>
+        <small>Uses minimum years, then the job title.</small>
+      </div>
       <label>
         <span className="job-filter-row">
           Minimum score <output>{draft.minScore || 'Any'}</output>

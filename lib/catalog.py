@@ -2,6 +2,7 @@
 
 import html
 import logging
+import os
 import re
 import time
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
@@ -19,6 +20,7 @@ from lib.db import SessionLocal, utc_now
 from lib.dedup import merge_listings
 from lib.job_access import payment_flag, requires_payment
 from lib.models import FeedState
+from lib.wellfound import fetch_wellfound
 
 log = logging.getLogger(__name__)
 
@@ -34,6 +36,7 @@ FEEDS: dict[str, str | Board] = {
         "https://raw.githubusercontent.com/SimplifyJobs/New-Grad-Positions/"
         "dev/.github/scripts/listings.json"
     ),
+    "Wellfound": os.getenv("RAMLAL_WELLFOUND_ROLE", "software-engineer").strip(),
     **configured_boards(),
 }
 
@@ -147,7 +150,15 @@ def _original_rows(source: str, url: str) -> list:
             ),
             key=lambda row: _date(row.get("date_posted")) or datetime.min,
             reverse=True,
-        )[:100]
+        )
+        # Reuse the archive response to cover more employers when direct boards
+        # are offline. Keep attribution so direct jobs can enrich the same URL.
+        ashby = [
+            row
+            for row in rows[100:]
+            if _text(row.get("url")).startswith("https://jobs.ashbyhq.com/")
+        ]
+        rows = rows[:100] + ashby[:40]
     return rows
 
 
@@ -163,6 +174,10 @@ def _fetch(source: str, feed: str | Board) -> list[dict]:
             rows.sort(
                 key=lambda r: _date(r.get("created_at")) or datetime.min, reverse=True
             )
+    elif source == "Wellfound":
+        rows = fetch_wellfound(feed)
+        if not rows:
+            return []
     else:
         rows = _original_rows(source, feed)
     jobs = []

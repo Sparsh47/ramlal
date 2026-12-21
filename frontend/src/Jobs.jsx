@@ -1,4 +1,5 @@
 import { Notes, Tailor } from './Tools'
+import { jobSource } from './jobFilters'
 import { useState } from 'react'
 import {
   ArrowLeft,
@@ -268,7 +269,7 @@ export function Detail({ job, settings, patch, apply, goBack, notify, signedIn }
           {settings.metadata && job.source && (
             <span>
               <BriefcaseBusiness />
-              {job.source}
+              {jobSource(job)}
             </span>
           )}
         </div>

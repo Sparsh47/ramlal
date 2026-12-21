@@ -23,6 +23,9 @@ class Filters(SettingsModel):
     remote: bool = False
     minScore: float = Field(default=0, ge=0, le=10)
     status: FilterText = ""
+    experience: list[Literal["intern", "entry", "mid", "senior", "lead", "unknown"]] = (
+        Field(default_factory=list, max_length=6)
+    )
     days: int = Field(default=0, ge=0, le=36500)
     location: FilterText = ""
     from_date: str = Field(default="", alias="from")

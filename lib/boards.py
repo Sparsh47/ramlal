@@ -18,7 +18,18 @@ log = logging.getLogger(__name__)
 
 # Values are display names. Keys are public board identifiers, never arbitrary URLs.
 DEFAULT_BOARDS = {
-    "Ashby": {"linear": "Linear", "ramp": "Ramp"},
+    "Ashby": {
+        "linear": "Linear",
+        "ramp": "Ramp",
+        "handshake": "Handshake",
+        "notion": "Notion",
+        "snowflake": "Snowflake",
+        "cerebras": "Cerebras",
+        "nooks": "Nooks",
+        "ema": "Ema",
+        "applied": "Applied Intuition",
+        "shield": "Shield AI",
+    },
     "Greenhouse": {"cloudflare": "Cloudflare", "figma": "Figma"},
     "Lever": {"spotify": "Spotify", "zoox": "Zoox"},
     "SmartRecruiters": {"Visa": "Visa", "BoschGroup": "Bosch"},

@@ -44,6 +44,8 @@ On Vercel, use `frontend` as the project root and set `VITE_API_URL` to the HTTP
 
 **Apply now** opens a listing and records the stage. Complete the application on the employer’s site. **Pipeline** supports board and table layouts, stage edits, private notes, application dates and in-app follow-up reminders. **Appearance & layout** controls themes, custom accent, density, modules, sorting and preset removal. Use **Filters** to save a preset.
 
+Inside **Filters → Experience**, select one or more levels. A job matches any selected level. The filter uses the lower end of the first recognized experience range and otherwise estimates the level from the title. Internships have their own option. Include **Not specified** to see jobs with limited information. **Any level** clears just this section. Experience choices are saved with presets and do not affect scores. Search for `Ashby` or `Wellfound` in the inbox to find those listings.
+
 Each score uses the best of the account’s résumé versions. The local scorer weighs recognized skills, role and description overlap and stated preferences. It caps matches with explicit dealbreakers. Dismissal reasons adjust subsequent scoring for that account. Restoring a job removes its signal. Feedback about pay uses comparable ranges. Gaps describe missing résumé evidence. Tailoring ranks existing résumé lines against the role and rewrites them conservatively. Sparse résumés may yield fewer than two suggestions. Flags for age, reposts, experience, citizenship and time zones are cues for review.
 
 ## Sync and integrations
@@ -52,10 +54,11 @@ FastAPI runs the durable queue and checks for daily work once a minute. Set `RAM
 
 | Integration | Choice and fallback |
 | --- | --- |
-| Arbeitnow, GitLab Greenhouse, Simplify | Direct public JSON avoids browser rendering and API keys. Allow `www.arbeitnow.com`, `boards-api.greenhouse.io` and `raw.githubusercontent.com`. Each feed can succeed independently. Simplify contributes up to 100 recent active new-grad listings with limited metadata. |
+| Arbeitnow, GitLab Greenhouse, Simplify | Direct public JSON avoids browser rendering and API keys. Allow `www.arbeitnow.com`, `boards-api.greenhouse.io` and `raw.githubusercontent.com`. Each feed can succeed independently. Simplify contributes up to 100 recent active new-grad listings and up to 40 additional Ashby links from the same download. The inbox labels these links **Ashby via Simplify** until a direct board provides details. |
 | Ashby, Greenhouse, Lever | Public posting APIs provide full descriptions in a single board request. Allow `api.ashbyhq.com`, `boards-api.greenhouse.io` and `api.lever.co`. |
 | Workday, SmartRecruiters | Use the employer portal’s public listing search and the public postings API at `api.smartrecruiters.com`. Allow the configured Workday hosts, initially `nvidia.wd5.myworkdayjobs.com` and `adobe.wd5.myworkdayjobs.com`. Coverage depends on each portal. These summaries can lack full descriptions, so matching uses available fields. |
-| LinkedIn and Wellfound discovery | Optional self-hosted SearXNG JSON search returns indexed job links and snippets. Only links to individual listings on the selected site are accepted. No account login, browser, résumé or user preference is sent to search. |
+| Wellfound role page | The shared sync checks the public role page on `wellfound.com` after checking robots.txt. It reads structured job data and public job cards without signing in. It skips the page if access is restricted. |
+| LinkedIn and Wellfound search | Optional self-hosted SearXNG JSON search returns indexed job links and snippets. Only links to individual listings on the selected site are accepted. No account login, browser, résumé or user preference is sent to search. |
 | PostgreSQL, PyMuPDF, scoring and tailoring | Local queries and computation keep private data off third-party servers during normal use. |
 | Lever and Greenhouse job detail | The original discovery CLI prefers native structured descriptions from `api.lever.co` and `boards-api.greenhouse.io`. It keeps the search snippet if content is unavailable. |
 | Wellfound and LinkedIn | Optional local Playwright MCP handles client-rendered descriptions in the original discovery workflow. Wellfound tries rendering first, then direct extraction. LinkedIn prefers static extraction. If a provider blocks requests or rate-limits the renderer, the original search snippet remains available. |
@@ -74,7 +77,7 @@ The default sync keeps Arbeitnow, GitLab and Simplify and checks these additiona
 
 | Provider | Default employer identifiers |
 | --- | --- |
-| Ashby | `linear`, `ramp` |
+| Ashby | `linear`, `ramp`, `handshake`, `notion`, `snowflake`, `cerebras`, `nooks`, `ema`, `applied`, `shield` |
 | Greenhouse | `cloudflare`, `figma`, plus the original `gitlab` feed |
 | Lever | `spotify`, `zoox` |
 | SmartRecruiters | `Visa`, `BoschGroup` |
@@ -86,7 +89,9 @@ Set `RAMLAL_BOARDS` to a JSON object mapping provider names to board identifiers
 heroku config:set RAMLAL_BOARDS='{"Ashby":{"linear":"Linear","ramp":"Ramp","handshake":"Handshake"}}'
 ```
 
-To include LinkedIn and Wellfound, set `RAMLAL_SEARXNG_URL` to the base URL of a trusted [SearXNG](https://docs.searxng.org/) instance reachable from the backend. Enable `json` under `search.formats` and use search engines that permit your use. Set `RAMLAL_SEARCH_QUERY` to a public phrase, default `software engineer`. Each refresh issues one site-restricted search per site. Coverage depends on indexed results. Leave the URL blank to skip both. Existing TinyFish credentials are used only by the original CLI.
+Wellfound defaults to `https://wellfound.com/role/software-engineer`. Set `RAMLAL_WELLFOUND_ROLE` to the role slug from a public Wellfound role URL to change the shared search. The page may require JavaScript or restrict access. Availability depends on the public content returned to the server.
+
+To supplement Wellfound with indexed results and include LinkedIn, set `RAMLAL_SEARXNG_URL` to the base URL of a trusted [SearXNG](https://docs.searxng.org/) instance reachable from the backend. Enable `json` under `search.formats` and use search engines that permit your use. Set `RAMLAL_SEARCH_QUERY` to a public phrase, default `software engineer`. Each refresh issues one site-restricted search per site. Coverage depends on indexed results. Leave the URL blank to skip indexed search. The public Wellfound check runs independently. Existing TinyFish credentials are used only by the original CLI.
 
 For Heroku Scheduler, first verify the new backend release and run `heroku run "python main.py --sync"` once. Check the per-board counts in the output. If using an external scheduler instead of the web process, schedule `python main.py --sync` and set `RAMLAL_SYNC_INTERVAL_HOURS=0`. The original `python main.py` command still writes to the separate legacy tables. A sleeping web dyno cannot run the built-in timer.
 
@@ -126,6 +131,7 @@ Use a local test database. The workspace tests use disposable accounts and listi
 .venv/bin/ruff check --target-version py310 .
 .venv/bin/mypy --ignore-missing-imports api config lib main.py apply.py migrate_excel.py
 cd frontend
+node --test test/jobFilters.test.js
 npm run typecheck
 npm run lint
 npm run build

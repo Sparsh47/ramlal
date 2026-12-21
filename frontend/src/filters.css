@@ -5,9 +5,10 @@
   z-index: 90;
   width: 326px;
   max-width: calc(100vw - 24px);
-  max-height: min(72dvh, 660px);
+  max-height: min(72dvh, 660px, 100dvh - 208px);
   overflow: auto;
   overscroll-behavior: contain;
+  scroll-padding-bottom: 74px;
   display: grid;
   gap: 14px;
   padding: 16px;
@@ -85,8 +86,17 @@
   margin-top: 7px;
   grid-template-columns: 1.7fr 1fr 1fr 1fr 1fr;
 }
-.job-filter-periods button, .job-filter-presets button { border: 1px solid var(--line); }
-.job-filter-periods button[aria-pressed="true"] {
+.job-filter-experience {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px;
+  margin: 6px 0;
+}
+.job-filters small { color: var(--muted); font-weight: 400; font-size: 12px; }
+.job-filters .job-filter-any { padding: 2px 0; }
+.job-filter-any[aria-pressed="false"] { color: var(--accent); }
+.job-filter-experience button, .job-filter-periods button, .job-filter-presets button { border: 1px solid var(--line); }
+.job-filter-experience button[aria-pressed="true"], .job-filter-periods button[aria-pressed="true"] {
   color: var(--text);
   background: color-mix(in srgb, var(--accent) 12%, var(--panel));
   border-color: var(--accent);
@@ -110,7 +120,15 @@
 .job-filter-dates { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
 .job-filter-dates input { padding: 0 5px; font-size: 12px; }
 .job-filter-error { margin-top: 6px; color: var(--text); font-size: 12px; }
-.job-filter-actions { justify-content: space-between; padding-top: 12px; border-top: 1px solid var(--line); }
+.job-filter-actions {
+  position: sticky;
+  bottom: -16px;
+  background: var(--panel);
+  justify-content: space-between;
+  margin: 0 -16px -16px;
+  padding: 12px 16px 16px;
+  border-top: 1px solid var(--line);
+}
 .job-filter-actions button[type="submit"] {
   color: var(--accent-ink);
   background: var(--accent);
@@ -128,4 +146,10 @@
   }
   .job-filters button { min-height: 36px; }
   .job-filters input:not([type]), .job-filters select { font-size: 16px; }
+}
+@media (max-height: 780px) {
+  .job-filters { gap: 8px; }
+  .job-filters .job-filter-any { min-height: 24px; }
+  .job-filter-experience { margin: 3px 0; }
+  .job-filter-actions { padding-top: 8px; padding-bottom: 12px; }
 }

@@ -42,7 +42,7 @@ const roles = [
       'Test data tables with keyboard and screen reader users.',
     ],
     requirements: [
-      'Experience designing dashboards with complex data.',
+      '3+ years of experience designing dashboards with complex data.',
       'Fluency in Figma and accessible design systems.',
       'Familiarity with payments is helpful.',
     ],
@@ -90,7 +90,7 @@ const roles = [
       'Run usability tests and refine the experience.',
     ],
     requirements: [
-      'Product design experience with collaboration tools.',
+      '1–2 years of product design experience with collaboration tools.',
       'Strong visual design and UX writing.',
       'Experience running experiments.',
     ],

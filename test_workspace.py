@@ -75,13 +75,21 @@ class WorkspaceTest(unittest.TestCase):
         path = "/api/settings"
         preset = {
             "name": "Remote",
-            "filters": {"remote": True, "minScore": 8, "from": "2026-03-01"},
+            "filters": {
+                "remote": True,
+                "minScore": 8,
+                "from": "2026-03-01",
+                "experience": ["entry", "mid"],
+            },
         }
         appearance = {"theme": "forest", "accent": "#71B8AF", "presets": [preset]}
         self.assertEqual(TestClient(app).put(path, json=appearance).status_code, 401)
         saved = self.a.put(path, json=appearance)
         self.assertEqual(saved.status_code, 200)
         self.assertEqual(saved.json()["presets"][0]["filters"]["from"], "2026-03-01")
+        self.assertEqual(
+            saved.json()["presets"][0]["filters"]["experience"], ["entry", "mid"]
+        )
         second = self.b.put(path, json={"density": "compact"}).json()
         self.assertEqual(second["presets"], [])
         self.assertEqual(self.b.get("/api/me").json()["settings"], second)
@@ -89,6 +97,7 @@ class WorkspaceTest(unittest.TestCase):
             {"user_id": self.b.get("/api/me").json()["id"]},
             {"accent": "purple"},
             {"presets": [{"name": "Bad", "filters": {"minScore": 11}}]},
+            {"presets": [{"name": "Bad", "filters": {"experience": ["other"]}}]},
             {"presets": [{"name": "Bad", "filters": {"to": "2026-02-31"}}]},
         ):
             self.assertEqual(self.a.put(path, json=invalid).status_code, 422)

@@ -111,6 +111,89 @@ class BoardTest(unittest.TestCase):
         jobs, _ = self.fetch("Ashby/linear", {"jobs": rows})
         self.assertEqual([job["title"] for job in jobs], ["Paid internship"])
 
+    @patch("lib.wellfound.requests.get")
+    def test_wellfound_without_search_server(self, get):
+        page = """
+          <script type="application/ld+json">invalid</script>
+          <script type="application/ld+json">
+          {"@type":"ItemList","itemListElement":[
+            {"item":{"@type":"JobPosting","title":"Full stack engineer",
+              "url":"/jobs/122-developer?utm_source=role",
+              "hiringOrganization":{"name":"Example Studio"},
+              "jobLocation":[{"address":{"addressLocality":"Pune","addressCountry":"IN"}}],
+              "description":"<p>3 years of Python experience</p>","jobLocationType":"TELECOMMUTE"}},
+            {"@type":"JobPosting","url":"/jobs/124-old","title":"Old","validThrough":"2020-03-01"},
+            {"@type":"JobPosting","url":"/jobs/125-paid","title":"Paid","requiresPayment":true}
+          ]}</script>
+          <main>
+            <a href="/jobs/122-developer">Duplicate</a>
+            <a href="/jobs/124-old">Closed</a>
+            <a href="/jobs/125-paid">Paywalled</a>
+            <a href="https://unrelated.example/jobs/555">Unrelated site</a>
+            <a href="/jobs/search">Search</a>
+            <article>
+              <a href="/company/acme">Acme</a>
+              <a href="/jobs/123-engineer">Junior Engineer</a>
+              Remote · 1 year of experience
+            </article>
+          </main>
+        """
+        get.side_effect = [
+            Mock(status_code=200, text="User-agent: *\nAllow: /"),
+            Mock(status_code=200, text=page),
+        ]
+        jobs = catalog._fetch("Wellfound", "software-engineer")
+        self.assertIn("Wellfound", catalog.FEEDS)
+        self.assertEqual(get.call_count, 2)
+        self.assertEqual(
+            get.call_args.args[0], "https://wellfound.com/role/software-engineer"
+        )
+        self.assertFalse(get.call_args.kwargs["allow_redirects"])
+        self.assertEqual(len(jobs), 2)
+        self.assertEqual(jobs[0]["url"], "https://wellfound.com/jobs/122-developer")
+        self.assertEqual(jobs[0]["location"], "Pune, IN")
+        self.assertEqual(jobs[0]["company"], "Example Studio")
+        self.assertEqual(jobs[1]["company"], "Acme")
+        for job in jobs:
+            self.assertTrue(job["remote"])
+            self.assertEqual(job["source"], "Wellfound")
+            self.assertIn("experience", job["snippet"])
+
+    @patch("lib.wellfound.requests.get")
+    def test_wellfound_respects_robots_and_role_boundaries(self, get):
+        get.return_value = Mock(status_code=200, text="User-agent: *\nDisallow: /role/")
+        with self.assertRaises(PermissionError):
+            catalog._fetch("Wellfound", "software-engineer")
+        with self.assertRaises(ValueError):
+            catalog._fetch("Wellfound", "../other")
+        get.assert_called_once()
+        self.assertEqual(get.call_args.args[0], "https://wellfound.com/robots.txt")
+
+    @patch("lib.catalog.requests.get")
+    def test_ashby_supplement_reuses_one_archive_request(self, get):
+        self.assertIn("Ashby/handshake", self.boards)
+        self.assertIn("Ashby/snowflake", self.boards)
+        roles = [
+            {
+                "title": "Developer",
+                "company_name": "Team",
+                "is_visible": True,
+                "active": True,
+                "date_posted": 1000 - i,
+                "url": f"https://example.org/jobs/{i}",
+            }
+            for i in range(100)
+        ]
+        get.return_value.json.return_value = roles + [
+            {**roles[-1], "url": f"https://jobs.ashbyhq.com/team/{i}", "active": i > 0}
+            for i in range(45)
+        ]
+        jobs = catalog._fetch("Simplify", catalog.FEEDS["Simplify"])
+        get.assert_called_once()
+        self.assertEqual(len(jobs), 140)
+        self.assertEqual(jobs[100]["url"], "https://jobs.ashbyhq.com/team/1")
+        self.assertEqual(jobs[-1]["source"], "Simplify")
+
     def test_ashby(self):
         rows = [
             {

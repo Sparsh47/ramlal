@@ -21,6 +21,7 @@ import { Auth, Profile } from './Account'
 import { Appearance } from './Appearance'
 import { Commands } from './Commands'
 import { Filters } from './Filters'
+import { clearFilters, experienceLevel, jobSource } from './jobFilters'
 import { Pipeline } from './Pipeline'
 import { Detail, JobRow } from './Jobs'
 import { api } from './api'
@@ -30,16 +31,6 @@ import './App.css'
 
 const pages = ['Inbox', 'Saved', 'Pipeline']
 const icons = [Inbox, Bookmark, Columns3]
-const clearFilters = {
-  query: '',
-  status: '',
-  location: '',
-  remote: false,
-  minScore: 0,
-  days: 0,
-  from: '',
-  to: '',
-}
 const sorts = { match: 'Best match', recent: 'Most recent', company: 'Company' }
 const dateOf = (job) => new Date(job.posted_at || job.date_found).getTime()
 const pipelineStages = ['Saved', 'Applied', 'Interviewing', 'Offer', 'Rejected']
@@ -49,6 +40,7 @@ function filterJobs(jobs, page, filters, settings, sort, now) {
   const result = jobs.filter((job) => {
     if (page === 'Saved' && job.status !== 'Saved') return false
     if (page === 'Pipeline' && !pipelineStages.includes(job.status)) return false
+    if (filters.experience.length && !filters.experience.includes(experienceLevel(job))) return false
     if (filters.status && job.status !== filters.status) return false
     if (job.status === 'Dismissed' && !settings.dismissed && !filters.status) return false
     if ((filters.remote && !job.remote) || job.score < filters.minScore) return false
@@ -59,7 +51,9 @@ function filterJobs(jobs, page, filters, settings, sort, now) {
     if (filters.to && date > Date.parse(filters.to + 'T23:59:59.999')) return false
     return (
       !query ||
-      [job.title, job.company, job.location, job.snippet].some((term) => term?.toLowerCase().includes(query))
+      [job.title, job.company, job.location, jobSource(job), job.snippet].some((term) =>
+        term?.toLowerCase().includes(query),
+      )
     )
   })
   if (sort === 'company') return result.sort((a, b) => a.company.localeCompare(b.company))
@@ -126,7 +120,9 @@ function Workspace({ user, setUser }) {
     const timer = setTimeout(() => setDismissal(null), 12000)
     return () => clearTimeout(timer)
   }, [dismissal])
-  const filtered = Object.keys(filters).some((key) => key !== 'query' && filters[key])
+  const filtered = Object.entries(filters).some(
+    ([key, value]) => key !== 'query' && (Array.isArray(value) ? value.length : value),
+  )
   const close = () => setModal('')
   const show = (name) => setModal(name === modal ? '' : name)
 
