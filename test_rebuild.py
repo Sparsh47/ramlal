@@ -1,6 +1,7 @@
 """A fresh, disposable PostgreSQL schema for each catalog replacement test."""
 
 import unittest
+from contextlib import nullcontext
 from datetime import timedelta
 from unittest.mock import patch
 from uuid import uuid4
@@ -9,6 +10,7 @@ from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from lib.db import Base, engine, utc_now
+from lib.migrate import migrate
 from lib.models import FeedState, Listing, ListingAlias, Match, Resume, User
 from lib.sync import _rebuild_in_transaction, rebuild_jobs
 
@@ -87,6 +89,26 @@ class RebuildTest(unittest.TestCase):
             },
         ]
         self.batches = {"Example": (lease, jobs, None)}
+
+    def test_repair_missing_active_on_version_four(self):
+        connection = self.db.connection()
+        connection.execute(
+            text("CREATE TABLE ramlal_migrations (version INTEGER PRIMARY KEY)")
+        )
+        connection.execute(text("INSERT INTO ramlal_migrations VALUES (4)"))
+        connection.execute(text("ALTER TABLE listings DROP COLUMN active"))
+        with patch("lib.migrate.engine") as test_engine:
+            test_engine.begin.return_value = nullcontext(connection)
+            migrate()
+            self.assertEqual(
+                connection.scalar(text("SELECT count(*) FROM listings WHERE active")), 4
+            )
+            connection.execute(text("UPDATE listings SET active=false"))
+            migrate()
+            self.assertEqual(
+                connection.scalar(text("SELECT count(*) FROM listings WHERE active")), 0
+            )
+        self.assertEqual(_rebuild_in_transaction(self.db, self.batches), (3, 1, 1))
 
     def test_only_qualified_matches_and_private_history_survive(self):
         self.assertEqual(_rebuild_in_transaction(self.db, self.batches), (3, 1, 1))

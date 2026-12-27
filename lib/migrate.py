@@ -2,7 +2,7 @@
 
 import argparse
 
-from sqlalchemy import text
+from sqlalchemy import inspect, text
 
 from lib.db import Base, engine
 from lib.models import (
@@ -43,7 +43,12 @@ def migrate(direction: str = "up") -> None:
             Base.metadata.create_all(bind=conn, tables=WORKSPACE_V1, checkfirst=False)
             conn.execute(text("INSERT INTO ramlal_migrations (version) VALUES (1)"))
         # Install before the v3 alias backfill, which reads all Listing columns.
-        if direction == "up" and 0 < version < 4:
+        # A deployment may already record v4 without the column. Inspect the
+        # live table so healthy startups avoid an exclusive ALTER TABLE lock.
+        if direction == "up" and not any(
+            column["name"] == "active"
+            for column in inspect(conn).get_columns("listings")
+        ):
             conn.execute(
                 text(
                     "ALTER TABLE listings ADD COLUMN IF NOT EXISTS active BOOLEAN NOT NULL DEFAULT true"
