@@ -29,7 +29,7 @@ def lock_account(db, user_id):
     return db.get(User, user_id, with_for_update=True, populate_existing=True)
 
 
-def enqueue(db, user, kind="sync", *, job_ids=None):
+def enqueue(db, user, kind="sync", *, job_ids=None, manual=False):
     """Caller holds the account row lock until the profile and run commit together."""
     active = db.scalar(
         select(SyncRun)
@@ -48,6 +48,7 @@ def enqueue(db, user, kind="sync", *, job_ids=None):
         message="Queued",
         results={
             "revision": user.revision,
+            "manual": manual,
             **({"job_ids": job_ids} if kind == "agent" else {}),
         },
     )
@@ -145,17 +146,17 @@ def _replace_matches(db, user_id, rows):
         )
 
 
-def score_account(user_id, revision, progress, fetch=True):
+def score_account(user_id, revision, progress, fetch=True, manual=False):
     with SessionLocal() as db:
         user = db.get(User, user_id)
         if user is None or user.revision != revision:
-            return 0, None
+            return 0, None, 0
         preferences = user.preferences
         resumes = _resumes(db, user_id)
         if not resumes:
-            return 0, None
+            return 0, None, 0
     # No connection is held while refreshing the public, account-independent feeds.
-    sources = refresh_catalog(progress) if fetch else None
+    sources = refresh_catalog(progress, force=manual) if fetch else None
     with SessionLocal() as db:
         jobs = _catalog(db)
         feedback = _feedback(db, user_id)
@@ -166,9 +167,9 @@ def score_account(user_id, revision, progress, fetch=True):
     with SessionLocal.begin() as db:
         account = lock_account(db, user_id)
         if not account or account.revision != revision:
-            return 0, sources
+            return 0, sources, len(jobs)
         _replace_matches(db, user_id, rows)
-    return len(rows), sources
+    return len(rows), sources, len(jobs)
 
 
 def _claim(run_id):
@@ -205,6 +206,7 @@ def _claim(run_id):
             run.results["revision"],
             attempts + 1,
             run.results.get("job_ids"),
+            run.results.get("manual", False),
         )
 
 
@@ -212,7 +214,7 @@ def _execute(run_id, fetch):
     claim = _claim(run_id)
     if not claim:
         return
-    user_id, kind, revision, attempt, job_ids = claim
+    user_id, kind, revision, attempt, job_ids, manual = claim
 
     def report(completed, total, message, **fields):
         with SessionLocal.begin() as db:
@@ -236,14 +238,19 @@ def _execute(run_id, fetch):
             message = f"Agent finished · {result['applied']} applied, {result['failed']} failed, {result['skipped']} skipped"
             count = result["total"]
         else:
-            count, sources = score_account(user_id, revision, report, fetch)
+            count, sources, checked = score_account(
+                user_id, revision, report, fetch, manual
+            )
             result = {
                 "updated_count": count,
+                "checked": checked,
                 "sources": sources,
                 "screened": True,
                 "score_cutoff": SCORE_CUTOFF,
             }
-            message = f"Found {count} matches above {SCORE_CUTOFF:g}"
+            message = (
+                f"Checked {checked} listings · {count} matches above {SCORE_CUTOFF:g}"
+            )
             if sources == 0:
                 message += " · No fresh sources available"
         report(count, count, message, status="completed", results=result)

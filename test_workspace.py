@@ -241,7 +241,13 @@ class WorkspaceTest(unittest.TestCase):
         self.assertEqual(
             self.a.put(path + "/status", json={"status": "Saved"}).status_code, 200
         )
+        self.assertFalse(_refresh.call_args.kwargs["force"])
         run = self.a.post("/api/sync").json()["job_id"]
+        self.assertTrue(_refresh.call_args.kwargs["force"])
+        result = self.a.get(f"/api/resume/status/{run}").json()
+        self.assertEqual(result["status"], "completed")
+        self.assertGreaterEqual(result["checked"], result["updated_count"])
+        self.assertIn("Checked", result["message"])
         self.assertEqual(self.b.get(f"/api/resume/status/{run}").status_code, 404)
         self.assertEqual(self.job(self.a)["status"], "Saved")
         self.assertEqual(self.job(self.b)["status"], "New")

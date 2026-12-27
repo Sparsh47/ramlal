@@ -383,7 +383,7 @@ def sync(tasks: BackgroundTasks, user: Account, db: Database):
     user = lock_account(db, user.id)
     if not user.onboarded:
         raise HTTPException(422, "Finish setting up your profile first.")
-    run_id, created = enqueue(db, user)
+    run_id, created = enqueue(db, user, manual=True)
     db.commit()
     if created:
         tasks.add_task(run_task, run_id)

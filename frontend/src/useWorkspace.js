@@ -15,6 +15,7 @@ export function useWorkspace(user, notify, endSession) {
   const requests = useRef(new Map())
   const knownIds = useRef(new Set())
   const initial = useRef(true)
+  const manualRun = useRef(null)
   const generation = useRef(0)
   const revisions = useRef(new Map())
   const userId = user?.id
@@ -162,6 +163,14 @@ export function useWorkspace(user, notify, endSession) {
     })
     events.onmessage = (event) => receive(JSON.parse(event.data))
     function receive(run) {
+      if (run.kind === 'sync' && manualRun.current) {
+        if (manualRun.current !== run.id) return
+        if (!running(run)) {
+          manualRun.current = null
+          initial.current = true
+          active.set(run.kind, run)
+        }
+      }
       if (running(run)) {
         active.set(run.kind, run)
         setProgress(run)
@@ -180,10 +189,48 @@ export function useWorkspace(user, notify, endSession) {
     }
   }, [userId, user?.onboarded, load, notify, endSession])
 
+  // Some reverse proxies buffer EventSource messages. Follow the exact job
+  // returned by POST as a fallback, including quick runs between snapshots.
+  useEffect(() => {
+    if (!progress?.id || progress.id !== manualRun.current) return
+    const id = progress.id
+    const controller = new AbortController()
+    const { signal } = controller
+    let timer
+    async function poll() {
+      try {
+        const { data } = await api.get('/resume/status/' + id, { signal })
+        if (signal.aborted || manualRun.current !== id) return
+        if (!running(data)) {
+          manualRun.current = null
+          initial.current = true
+          setProgress(null)
+          notify(data.message)
+          void load(new AbortController().signal)
+          return
+        }
+        setProgress({ ...data, id, kind: 'sync' })
+      } catch (error) {
+        if (signal.aborted || manualRun.current !== id) return
+        if (error.response?.status === 401) return endSession(null)
+      }
+      timer = window.setTimeout(poll, 3000)
+    }
+    timer = window.setTimeout(poll, 3000)
+    return () => {
+      controller.abort()
+      window.clearTimeout(timer)
+    }
+  }, [progress?.id, endSession, notify, load])
+
   async function start(kind = 'sync') {
     setProgress({ kind, status: 'queued', message: 'Starting…' })
     try {
-      await api.post(kind === 'sync' ? '/sync' : '/agent-apply')
+      const { data } = await api.post(kind === 'sync' ? '/sync' : '/agent-apply')
+      if (kind === 'sync') {
+        manualRun.current = data.job_id
+        setProgress({ kind, id: data.job_id, status: 'queued', message: 'Checking job boards…' })
+      }
     } catch (error) {
       setProgress(null)
       notify(error.response?.data?.detail || 'Request failed. Please try again.')
