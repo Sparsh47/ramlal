@@ -6,6 +6,8 @@ from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
+from lib.experience import requirement, resume_months
+
 # Known skills give precise, readable chips. Title and description overlap also
 # contribute for occupations and specialist terms outside this vocabulary.
 _SKILLS = """
@@ -58,7 +60,7 @@ _STOP_WORDS = {
     "job", "skills", "ability", "other", "based", "looking", "strong", "about",
     "hiring", "required", "company", "including", "position", "using", "across",
     "such", "senior", "junior", "lead", "principal", "staff", "remote", "hybrid",
-    "onsite", "full", "time", "part", "contract", "intern",
+    "onsite", "full", "time", "part", "contract", "intern", "internship", "internships",
 }
 
 
@@ -77,6 +79,8 @@ def _skills(text: str) -> set[str]:
 
 def _terms(text: str) -> set[str]:
     text = re.sub(r"\b(front|back|full)[ -](end|stack)\b", r"\1\2", text.casefold())
+    text = re.sub(r"\bengineering\b", "engineer", text)
+    text = re.sub(r"\b(?:swe|sde)\b", "software engineer", text)
     # Use the same title vocabulary for both sides of the comparison. Don't
     # treat a business developer as an engineer.
     text = re.sub(
@@ -95,16 +99,7 @@ class ResumeEvidence:
     id: int
     terms: set[str]
     skills: set[str]
-    years: int | None = None
-
-
-def _experience(text):
-    """Use explicitly stated years only. Don't infer tenure from graduation dates."""
-    found = re.search(
-        r"\b(\d{1,2})(?:\s*[-–]\s*\d{1,2})?\+?\s+(?:years?|yrs?)['’]?"
-        r"(?:\s+of)?(?:\s+[\w-]+){0,3}\s+experience\b", text, re.IGNORECASE
-    )
-    return int(found[1]) if found else None
+    months: int | None = None
 
 
 def prepare_resumes(resumes) -> list[ResumeEvidence]:
@@ -113,7 +108,7 @@ def prepare_resumes(resumes) -> list[ResumeEvidence]:
     for resume in resumes:
         text = _normalize(resume.text)
         if text:
-            prepared.append(ResumeEvidence(resume.id, _terms(text), _skills(text), _experience(text)))
+            prepared.append(ResumeEvidence(resume.id, _terms(text), _skills(text), resume_months(resume.text)))
     return prepared
 
 
@@ -239,9 +234,10 @@ def _red_flags(listing, description, blocked, resume):
     flags = []
     if blocked:
         flags.append("Dealbreaker found: " + ", ".join(blocked))
-    years = _experience(description)
-    if years and resume.years is not None and years > resume.years:
-        flags.append(f"The listing mentions {years} years of experience. Your résumé mentions {resume.years}.")
+    required = requirement(listing.title, listing.snippet)
+    minimum = required.minimum
+    if not required.inferred and minimum and resume.months is not None and minimum > resume.months:
+        flags.append(f"This role suggests {minimum/12:g} years of experience. Your résumé shows about {resume.months/12:.1f}.")
     if re.search(
         r"\bcitizens?(?:hip)?\b|work authori[sz]ation|visa sponsorship|sponsorship:\s*(?:no|us\w*only)",
         description, re.IGNORECASE,
@@ -264,6 +260,146 @@ def _red_flags(listing, description, blocked, resume):
     if getattr(listing, "reposts", 0) >= 2:
         flags.append("This listing has been reposted multiple times.")
     return flags
+
+
+_GENERIC = {
+    "engineer",
+    "developer",
+    "designer",
+    "specialist",
+    "manager",
+    "analyst",
+    "scientist",
+    "architect",
+    "associate",
+    "consultant",
+    "graduate",
+    "level",
+    "entry",
+    "internship",
+    "contract",
+    "fulltime",
+}
+_TECH = {
+    "python",
+    "react",
+    "java",
+    "backend",
+    "frontend",
+    "software",
+    "web",
+    "mobile",
+    "ios",
+    "android",
+    "fullstack",
+    "platform",
+    "cloud",
+    "infrastructure",
+    "devops",
+    "sre",
+    "systems",
+    "sde",
+    "swe",
+}
+
+
+def _related(wanted, offered):
+    if not wanted:
+        return False
+    focus = wanted - _GENERIC
+    if not focus:
+        return bool(wanted & offered)
+    if wanted & _GENERIC and offered & _GENERIC and not wanted & offered & _GENERIC:
+        return False
+    if (
+        "software" in wanted
+        and offered & _TECH
+        and offered & {"developer", "engineer", "sde", "swe"}
+    ):
+        return True
+    return bool(focus & offered) and _coverage(wanted, offered) >= 0.45
+
+
+def eligible_resumes(listing, resumes, preferences):
+    """Check role, hard exclusions and tenure before ranking any new listing."""
+    title = _terms(listing.title)
+    roles = preferences.get("roles") or []
+    internship = r"\b(?:intern(?:ship)?s?|co-op)\b"
+    is_internship = getattr(listing, "source", "") == "Simplify Internships" or bool(
+        re.search(internship, listing.title, re.IGNORECASE)
+        or re.search(r"job type: intern", listing.snippet or "", re.IGNORECASE)
+    )
+    role_terms = [
+        _terms(role)
+        for role in roles
+        if bool(re.search(internship, role, re.IGNORECASE)) == is_internship
+    ]
+    related = [
+        terms
+        for terms in role_terms
+        if _related(terms, title) or (is_internship and not terms)
+    ]
+    if roles and not related:
+        return [], None
+    mode = preferences.get("remote", "any")
+    actual = _work_mode(listing)
+    if mode != "any" and mode != actual:
+        return [], None
+    places = preferences.get("locations") or []
+    if (
+        places
+        and listing.location
+        and actual != "remote"
+        and not any(_contains(listing.location, place) for place in places)
+    ):
+        return [], None
+    description = f"{listing.title} {listing.snippet}"
+    details = f"{description} {listing.company} {listing.location} {listing.salary} {actual or ''}"
+    if any(_contains(details, term) for term in preferences.get("dealbreakers", [])):
+        return [], None
+    # The two Simplify archives are curated for internships and new graduates.
+    # The original job title and explicit requirements still take precedence.
+    hint = " Internship" if is_internship else ""
+    if getattr(listing, "source", "") == "Simplify":
+        hint = " New grad"
+    level = requirement(listing.title + hint, listing.snippet)
+    qualified = [r for r in resumes if level.accepts(r.months)]
+    if not qualified:
+        return [], level
+    skills = _skills(description) - {
+        "English",
+        "Leadership",
+        "Training",
+        "Mentoring",
+        "Git",
+        "Agile",
+        "Scrum",
+    }
+    fits = []
+    for resume in qualified:
+        shared = skills & resume.skills
+        role = _related(title, resume.terms) or any(
+            _related(terms, resume.terms) for terms in related
+        )
+        if role or len(shared) >= 2 or (shared and title & resume.terms):
+            fits.append(resume)
+    return fits, level
+
+
+def recommendation(listing, resumes, preferences, revision, feedback=()):
+    eligible, level = eligible_resumes(listing, resumes, preferences)
+    if not eligible:
+        return None
+    match = best_match(listing, eligible, preferences, feedback)
+    resume = next(r for r in eligible if r.id == match["resume_id"])
+    match["analysis"].update(
+        screened_revision=revision,
+        resume_months=resume.months,
+        required_months=level.minimum,
+        maximum_months=level.maximum,
+        inferred=level.inferred,
+    )
+    return match
 
 
 def best_match(listing, resumes, preferences, feedback=()) -> dict:

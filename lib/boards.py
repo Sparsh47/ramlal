@@ -39,13 +39,19 @@ DEFAULT_BOARDS = {
     },
 }
 _ENDPOINTS = {
-    "Ashby": "https://api.ashbyhq.com/posting-api/job-board/{}",
+    "Ashby": "https://api.ashbyhq.com/posting-api/job-board/{}?includeCompensation=true",
     "Greenhouse": "https://boards-api.greenhouse.io/v1/boards/{}/jobs?content=true",
     "Lever": "https://api.lever.co/v0/postings/{}?mode=json",
     "SmartRecruiters": "https://api.smartrecruiters.com/v1/companies/{}/postings?limit=40",
 }
 _SEARCH = {"LinkedIn": "www.linkedin.com/jobs/view", "Wellfound": "wellfound.com/jobs"}
+_POSTS = {
+    "LinkedIn posts": ("linkedin.com/posts", r"(?:www\.)?linkedin\.com/posts/[\w-]+"),
+    "X": ("x.com", r"(?:www\.)?x\.com/[a-zA-Z0-9_]+/status/\d+"),
+}
 _FIELDS = {
+    "X": "results",
+    "LinkedIn posts": "results",
     "Ashby": "jobs",
     "Greenhouse": "jobs",
     "SmartRecruiters": "content",
@@ -119,6 +125,10 @@ def configured_boards() -> dict[str, Board]:
             boards[f"{site}/{key}"] = Board(
                 site, "", f"{query} site:{path}", f"{base}/search"
             )
+        for site, (path, _) in _POSTS.items():
+            boards[f"{site}/{key}"] = Board(
+                site, "", f'{query} "hiring" "apply" site:{path}', f"{base}/search"
+            )
     return boards
 
 
@@ -138,7 +148,11 @@ def fetch_rows(board: Board) -> list:
             json={"appliedFacets": {}, "limit": 20, "offset": 0, "searchText": ""},
         )
     else:
-        params = {"q": board.token, "format": "json"} if provider in _SEARCH else None
+        params = (
+            {"q": board.token, "format": "json"}
+            if provider in _SEARCH or provider in _POSTS
+            else None
+        )
         response = requests.get(
             board.url,
             headers=headers,
@@ -166,6 +180,75 @@ def _str(value):
 
 def _obj(value):
     return value if isinstance(value, dict) else {}
+
+
+def _post_result(provider, row):
+    """Only accept specific public hiring posts with an actionable application link."""
+    parts = urlsplit(_str(row.get("url")))
+    if parts.scheme != "https" or not re.fullmatch(
+        _POSTS[provider][1], parts.netloc.lower() + parts.path.rstrip("/")
+    ):
+        return None
+    body = " ".join((_str(row.get("title")) + " " + _str(row.get("content"))).split())
+    if not re.search(
+        r"\b(?:hiring|open position|looking for (?:an? |our next ))",
+        body,
+        re.IGNORECASE,
+    ):
+        return None
+    if re.search(
+        r"\b(?:seeking (?:a )?job|open to work|not hiring)\b", body, re.IGNORECASE
+    ):
+        return None
+    # Do not follow arbitrary redirects or turn a social profile into an application.
+    for link in re.findall(r"https://[^\s<>]+", body):
+        link = normalize_url(link.rstrip(".,)!]"))
+        if not link:
+            continue
+        host = urlsplit(link).hostname
+        if is_individual_listing(link) or (
+            host == "jobs.ashbyhq.com"
+            and re.fullmatch(
+                r"/[\w.-]+/[a-f0-9-]{36}(?:/application)?/?",
+                urlsplit(link).path,
+                re.IGNORECASE,
+            )
+        ):
+            break
+    else:
+        return None
+    role = re.search(
+        r"(?:hiring|looking for|open position)[:!\s-]+(?:an? )?([^|.!?:,#]{3,90})",
+        body,
+        re.IGNORECASE,
+    )
+    if not role:
+        return None
+    title, _, company = role[1].partition(" at ")
+    if len(title.strip().split()) > 10 or not re.search(r"[a-z]", title, re.IGNORECASE):
+        return None
+    return {
+        "title": title.strip(),
+        "company_name": company.strip() or "Company undisclosed",
+        "url": link,
+        "description": body,
+        "created_at": row.get("publishedDate"),
+        "remote": bool(re.search(r"\bremote\b", body, re.IGNORECASE)),
+    }
+
+
+def _pay(row):
+    salary = _obj(row.get("salaryRange"))
+    low, high = salary.get("min"), salary.get("max")
+    currency = _str(salary.get("currency"))
+    if (
+        isinstance(low, (float, int))
+        and isinstance(high, (float, int))
+        and 0 < low <= high
+        and currency
+    ):
+        return f"{currency} {low:,} – {high:,} {_str(salary.get('interval'))}".strip()
+    return _str(row.get("salaryDescriptionPlain"))
 
 
 def _search_result(provider: str, row: dict) -> dict | None:
@@ -214,6 +297,8 @@ def _workday_date(raw, now: datetime) -> str | None:
 def _adapt(board: Board, row: dict, now: datetime) -> dict | None:
     """Map provider fields to the same input format as the original job feeds."""
     provider = board.provider
+    if provider in _POSTS:
+        return _post_result(provider, row)
     if provider in _SEARCH:
         return _search_result(provider, row)
     job: dict = {"title": row.get("title"), "company_name": board.company}
@@ -226,6 +311,8 @@ def _adapt(board: Board, row: dict, now: datetime) -> dict | None:
             remote=row.get("isRemote") is True or row.get("workplaceType") == "Remote",
             description=row.get("descriptionHtml") or row.get("descriptionPlain"),
             created_at=row.get("publishedAt"),
+            employment_type=row.get("employmentType"),
+            salary=_obj(row.get("compensation")).get("compensationTierSummary"),
         )
     elif provider == "Greenhouse":
         job.update(
@@ -251,7 +338,8 @@ def _adapt(board: Board, row: dict, now: datetime) -> dict | None:
             remote=row.get("workplaceType") == "remote",
             description="<br>".join(sections),
             created_at=created / 1000 if isinstance(created, (int, float)) else created,
-            salary=row.get("salaryDescriptionPlain"),
+            employment_type=_obj(row.get("categories")).get("commitment"),
+            salary=_pay(row),
         )
     elif provider == "SmartRecruiters":
         location = _obj(row.get("location"))

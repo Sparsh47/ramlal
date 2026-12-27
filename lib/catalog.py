@@ -36,7 +36,13 @@ FEEDS: dict[str, str | Board] = {
         "https://raw.githubusercontent.com/SimplifyJobs/New-Grad-Positions/"
         "dev/.github/scripts/listings.json"
     ),
+    "Simplify Internships": (
+        "https://raw.githubusercontent.com/SimplifyJobs/Summer2027-Internships/"
+        "dev/.github/scripts/listings.json"
+    ),
     "Wellfound": os.getenv("RAMLAL_WELLFOUND_ROLE", "software-engineer").strip(),
+    "Remotive": "https://remotive.com/api/remote-jobs?limit=50",
+    "Jobicy": "https://jobicy.com/api/v2/remote-jobs?count=50",
     **configured_boards(),
 }
 
@@ -95,11 +101,37 @@ def _listing(source: str, row: dict) -> dict | None:
     description = _description(row.get("description"))
     posted = row.get("created_at")
 
-    if source == "Simplify":
+    if source == "Remotive":
+        location = _text(row.get("candidate_required_location"))
+        remote = True
+        posted = row.get("publication_date")
+        description = _text(row.get("job_type")).replace("_", "-") + "\n" + description
+    elif source == "Jobicy":
+        title = html.unescape(_text(row.get("jobTitle")))
+        company = html.unescape(_text(row.get("companyName")))
+        location = _text(row.get("jobGeo"))
+        remote = True
+        posted = row.get("pubDate")
+        description = "\n".join(
+            filter(
+                None,
+                [
+                    _join(row.get("jobType")),
+                    _text(row.get("jobLevel")),
+                    _description(row.get("jobDescription") or row.get("jobExcerpt")),
+                ],
+            )
+        )
+        low, high = row.get("annualSalaryMin"), row.get("annualSalaryMax")
+        currency = _text(row.get("salaryCurrency"))
+        if low and high and currency:
+            salary = f"{currency} {low} – {high} / year"
+    elif source in {"Simplify", "Simplify Internships"}:
         location = _join(row.get("locations"))
         remote = bool(re.search(r"\bremote\b", location, re.IGNORECASE))
         posted = row.get("date_posted")
         details = [
+            ("Job type", "Internship" if source == "Simplify Internships" else ""),
             ("Category", _text(row.get("category"))),
             ("Degrees", _join(row.get("degrees"))),
             ("Sponsorship", _text(row.get("sponsorship"))),
@@ -108,6 +140,9 @@ def _listing(source: str, row: dict) -> dict | None:
             f"{label}: {value}" for label, value in details if value
         )
 
+    employment = _text(row.get("employment_type")).replace("_", "-")
+    if employment:
+        description = f"Job type: {employment}\n{description}"
     if not title or not company or not url or len(url.encode()) > 2000:
         return None
     return {
@@ -135,10 +170,10 @@ def _original_rows(source: str, url: str) -> list:
     response.raise_for_status()
     rows = response.json()
     if isinstance(rows, dict):
-        rows = rows.get("data")
+        rows = rows.get("jobs" if source in {"Remotive", "Jobicy"} else "data")
     if not isinstance(rows, list):
         raise TypeError("Unexpected job feed format")
-    if source == "Simplify":
+    if source in {"Simplify", "Simplify Internships"}:
         # This public archive includes years of closed roles. Keep only recent openings.
         rows = sorted(
             (
@@ -168,6 +203,9 @@ def _fetch(source: str, feed: str | Board) -> list[dict]:
         if not raw:
             return []
         rows = list(board_rows(feed, raw, utc_now()))
+        if not rows and not feed.company:
+            # Indexed results may have no qualifying direct job links.
+            return []
         if source != "GitLab":
             source = feed.provider
             # Some boards return their entire history in arbitrary order.
@@ -249,7 +287,11 @@ def _fetch_with_retries(
             pass
         pause = 0.3 * (2**attempt)
         # A request can use up to two seconds to connect and four to read.
-        if attempt == 2 or time.monotonic() + pause + 6 > retry_deadline:
+        if (
+            source == "Remotive"
+            or attempt == 2
+            or time.monotonic() + pause + 6 > retry_deadline
+        ):
             break
         time.sleep(pause)
     return [], utc_now() + _COOLDOWN
@@ -273,7 +315,13 @@ def _claim_feeds(started: datetime, lease_until: datetime, force: bool):
         for state in states:
             if state.lease_until and state.lease_until > started:
                 waiting.add(state.source)
-            elif state.refreshed_at and state.refreshed_at >= cutoff:
+            elif state.refreshed_at and (
+                state.refreshed_at >= cutoff
+                or (
+                    state.source == "Remotive"
+                    and state.refreshed_at >= started - timedelta(hours=6)
+                )
+            ):
                 cached[state.source] = True
             elif state.retry_after and state.retry_after > started:
                 cached[state.source] = False
@@ -300,6 +348,8 @@ def _publish(
         if retry_at is None:
             # A valid empty board should not be fetched again for every account.
             state.refreshed_at = utc_now()
+        if source == "Remotive" and retry_at is not None:
+            retry_at = max(retry_at, utc_now() + timedelta(hours=6))
         state.retry_after = retry_at
         state.lease_until = None
         return retry_at is None

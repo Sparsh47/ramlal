@@ -71,6 +71,70 @@ class WorkspaceTest(unittest.TestCase):
                 db.get(Match, (user_id, self.job_id)).status = stage
             self.assertEqual(self.job(self.a)["status"], stage)
 
+    @patch("lib.sync.refresh_catalog", return_value=1)
+    def test_screening_changes_keep_tracked_jobs(self, _refresh):
+        uploaded = self.a.post(
+            "/api/resume",
+            data={
+                "label": "Python",
+                "text": "Python Developer Django\nWork Experience\nAcme Jan 2022 - Dec 2023\nQA Apr 2022 - Jan 2023",
+            },
+        )
+        resume = uploaded.json()["user"]["resumes"][0]
+        self.assertEqual(resume["experience_months"], 24)
+        self.assertNotIn("text", resume)
+        self.a.put("/api/preferences", json={"roles": ["Developer"]})
+        self.assertEqual(self.job(self.a)["analysis"]["resume_months"], 24)
+
+        def update_requirement(years):
+            with SessionLocal.begin() as db:
+                db.get(
+                    Listing, self.job_id
+                ).snippet = f"Python Django. {years} years of experience"
+            self.a.post("/api/sync").raise_for_status()
+
+        update_requirement(4)
+        self.assertNotIn(self.job_id, [j["id"] for j in self.a.get("/api/jobs").json()])
+        update_requirement(2)
+        self.assertEqual(self.job(self.a)["analysis"]["required_months"], 24)
+        self.a.patch(
+            f"/api/jobs/{self.job_id}", json={"status": "Saved", "notes": "Keep me"}
+        ).raise_for_status()
+        update_requirement(5)
+        saved = self.job(self.a)
+        self.assertEqual(saved["status"], "Saved")
+        self.assertEqual(saved["notes"], "Keep me")
+        self.assertNotIn("screened_revision", saved["analysis"])
+        self.assertFalse(saved["recommended"])
+
+    def test_upgrade_presets(self):
+        upgraded = self.a.put(
+            "/api/settings",
+            json={
+                "presets": [
+                    {
+                        "name": "Old",
+                        "filters": {"experience": ["senior"], "remote": True},
+                    }
+                ]
+            },
+        )
+        filters = upgraded.json()["presets"][0]["filters"]
+        self.assertNotIn("experience", filters)
+        self.assertTrue(filters["remote"])
+        for change in (
+            {"pay": "minimum", "amount": "0"},
+            {"pay": "minimum", "amount": "$1"},
+            {"currency": "invalid"},
+        ):
+            self.assertEqual(
+                self.a.put(
+                    "/api/settings",
+                    json={"presets": [{"name": "Test", "filters": change}]},
+                ).status_code,
+                422,
+            )
+
     def test_private_settings(self):
         path = "/api/settings"
         preset = {
@@ -79,7 +143,10 @@ class WorkspaceTest(unittest.TestCase):
                 "remote": True,
                 "minScore": 8,
                 "from": "2026-03-01",
-                "experience": ["entry", "mid"],
+                "boards": ["Ashby", "Wellfound"],
+                "visa": "yes",
+                "pay": "minimum",
+                "amount": "85000",
             },
         }
         appearance = {"theme": "forest", "accent": "#71B8AF", "presets": [preset]}
@@ -88,7 +155,7 @@ class WorkspaceTest(unittest.TestCase):
         self.assertEqual(saved.status_code, 200)
         self.assertEqual(saved.json()["presets"][0]["filters"]["from"], "2026-03-01")
         self.assertEqual(
-            saved.json()["presets"][0]["filters"]["experience"], ["entry", "mid"]
+            saved.json()["presets"][0]["filters"]["boards"], ["Ashby", "Wellfound"]
         )
         second = self.b.put(path, json={"density": "compact"}).json()
         self.assertEqual(second["presets"], [])
@@ -97,7 +164,7 @@ class WorkspaceTest(unittest.TestCase):
             {"user_id": self.b.get("/api/me").json()["id"]},
             {"accent": "purple"},
             {"presets": [{"name": "Bad", "filters": {"minScore": 11}}]},
-            {"presets": [{"name": "Bad", "filters": {"experience": ["other"]}}]},
+            {"presets": [{"name": "Bad", "filters": {"visa": "other"}}]},
             {"presets": [{"name": "Bad", "filters": {"to": "2026-02-31"}}]},
         ):
             self.assertEqual(self.a.put(path, json=invalid).status_code, 422)
@@ -112,7 +179,8 @@ class WorkspaceTest(unittest.TestCase):
         self.assertEqual(TestClient(app).get("/api/jobs").status_code, 401)
         for client in (self.a, self.b):
             response = client.post(
-                "/api/resume", data={"label": "Design", "text": "Designer Figma"}
+                "/api/resume",
+                data={"label": "Design", "text": "Developer and designer using Figma"},
             )
             self.assertEqual(response.status_code, 202)
         resume = self.a.post(

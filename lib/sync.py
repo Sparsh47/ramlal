@@ -13,7 +13,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from lib.catalog import refresh_catalog
 from lib.db import SessionLocal, engine, utc_now
-from lib.matching import best_match, prepare_feedback, prepare_resumes
+from lib.matching import prepare_feedback, prepare_resumes, recommendation
 from lib.models import Listing, Match, Resume, SyncRun, User
 
 logger = logging.getLogger(__name__)
@@ -56,11 +56,11 @@ def enqueue(db, user, kind="sync", *, job_ids=None):
     return run.id, True
 
 
-def score_account(user_id, revision, progress):
+def score_account(user_id, revision, progress, fetch=True):
     with SessionLocal() as db:
         user = db.get(User, user_id)
         if user is None or user.revision != revision:
-            return 0
+            return 0, None
         preferences = user.preferences
         resumes = prepare_resumes(
             db.scalars(
@@ -68,7 +68,10 @@ def score_account(user_id, revision, progress):
             ).all()
         )
         if not resumes:
-            return 0
+            return 0, None
+    # No connection is held while refreshing the public, account-independent feeds.
+    sources = refresh_catalog(progress) if fetch else None
+    with SessionLocal() as db:
         jobs = [
             job
             for job in db.scalars(select(Listing).order_by(Listing.id))
@@ -86,18 +89,33 @@ def score_account(user_id, revision, progress):
             )
         )
 
-    progress(0, len(jobs), f"Scoring {len(jobs)} jobs")
+    progress(0, len(jobs), f"Checking {len(jobs)} jobs against your résumé")
     rows = []
     for index, listing in enumerate(jobs, 1):
-        match = best_match(listing, resumes, preferences, feedback)
-        rows.append(dict(user_id=user_id, job_id=listing.id, **match))
+        match = recommendation(listing, resumes, preferences, revision, feedback)
+        if match:
+            rows.append(dict(user_id=user_id, job_id=listing.id, **match))
         if index % 25 == 0 or index == len(jobs):
-            progress(index, len(jobs), f"Scoring {index} of {len(jobs)} jobs")
+            progress(
+                index,
+                len(jobs),
+                f"Checked {index} of {len(jobs)} · {len(rows)} matches",
+            )
 
     with SessionLocal.begin() as db:
         account = lock_account(db, user_id)
         if not account or account.revision != revision:
-            return 0
+            return 0, sources
+        # Retain all private state, even if a previously suitable job has changed.
+        db.execute(
+            update(Match)
+            .where(
+                Match.user_id == user_id,
+                Match.analysis.has_key("screened_revision"),
+                Match.job_id.not_in([row["job_id"] for row in rows]),
+            )
+            .values(analysis=Match.analysis.delete_path(["screened_revision"]))
+        )
         for offset in range(0, len(rows), 500):
             stmt = insert(Match).values(rows[offset : offset + 500])
             db.execute(
@@ -109,7 +127,7 @@ def score_account(user_id, revision, progress):
                     },
                 )
             )
-    return len(rows)
+    return len(rows), sources
 
 
 def _claim(run_id):
@@ -135,7 +153,9 @@ def _claim(run_id):
         run.results = {**run.results, "attempts": attempts + 1}
         run.status = "running"
         run.message = (
-            "Preparing applications" if run.kind == "agent" else "Fetching jobs"
+            "Preparing applications"
+            if run.kind == "agent"
+            else "Checking résumé experience"
         )
         run.updated_at = utc_now()
         return (
@@ -175,10 +195,9 @@ def _execute(run_id, fetch):
             message = f"Agent finished · {result['applied']} applied, {result['failed']} failed, {result['skipped']} skipped"
             count = result["total"]
         else:
-            sources = refresh_catalog(report) if fetch else None
-            count = score_account(user_id, revision, report)
-            result = {"updated_count": count, "sources": sources}
-            message = f"Scored {count} jobs"
+            count, sources = score_account(user_id, revision, report, fetch)
+            result = {"updated_count": count, "sources": sources, "screened": True}
+            message = f"Found {count} matching jobs"
             if sources == 0:
                 message += " · No fresh sources available"
         report(count, count, message, status="completed", results=result)
@@ -305,9 +324,28 @@ async def _worker(stop):
             pass
 
 
+def _upgrade_inboxes():
+    """Queue one screened sync when upgrading an existing workspace."""
+    with SessionLocal.begin() as db:
+        done = (
+            select(SyncRun.id)
+            .where(
+                SyncRun.user_id == User.id,
+                SyncRun.kind == "sync",
+                SyncRun.results["screened"].as_boolean().is_(True),
+            )
+            .exists()
+        )
+        for user in db.scalars(
+            select(User).where(User.onboarded, ~done).with_for_update(skip_locked=True)
+        ):
+            enqueue(db, user)
+
+
 @asynccontextmanager
 async def lifespan(app):
     """Restart durable queue processing whenever FastAPI starts."""
+    await asyncio.to_thread(_upgrade_inboxes)
     stop = asyncio.Event()
     worker = asyncio.create_task(_worker(stop))
     try:

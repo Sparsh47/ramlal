@@ -186,7 +186,12 @@ def merge_listings(db, jobs):
             # Keep the original direct link unless its source reposted or an
             # authorized application URL supersedes a third-party aggregator.
             same_url = _canonical(listing.url) == url
-            employer_detail = listing.source == "Simplify" and source in {
+            employer_detail = listing.source in {
+                "Simplify",
+                "Simplify Internships",
+                "LinkedIn posts",
+                "X",
+            } and source in {
                 "Ashby",
                 "Greenhouse",
                 "Lever",

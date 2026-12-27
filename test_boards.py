@@ -120,6 +120,8 @@ class BoardTest(unittest.TestCase):
             {"item":{"@type":"JobPosting","title":"Full stack engineer",
               "url":"/jobs/122-developer?utm_source=role",
               "hiringOrganization":{"name":"Example Studio"},
+              "employmentType":"FULL_TIME",
+              "baseSalary":{"currency":"INR","value":{"minValue":800000,"maxValue":1000000,"unitText":"YEAR"}},
               "jobLocation":[{"address":{"addressLocality":"Pune","addressCountry":"IN"}}],
               "description":"<p>3 years of Python experience</p>","jobLocationType":"TELECOMMUTE"}},
             {"@type":"JobPosting","url":"/jobs/124-old","title":"Old","validThrough":"2020-03-01"},
@@ -153,6 +155,8 @@ class BoardTest(unittest.TestCase):
         self.assertEqual(jobs[0]["url"], "https://wellfound.com/jobs/122-developer")
         self.assertEqual(jobs[0]["location"], "Pune, IN")
         self.assertEqual(jobs[0]["company"], "Example Studio")
+        self.assertEqual(jobs[0]["salary"], "INR 800,000 – 1,000,000 YEAR")
+        self.assertIn("FULL-TIME", jobs[0]["snippet"])
         self.assertEqual(jobs[1]["company"], "Acme")
         for job in jobs:
             self.assertTrue(job["remote"])
@@ -350,6 +354,121 @@ class BoardTest(unittest.TestCase):
             self.assertTrue(opts["params"]["q"].startswith("design site:"))
             self.assertEqual(opts["params"]["format"], "json")
             self.assertNotIn("X-API-Key", opts["headers"])
+
+    @patch("lib.catalog.requests.get")
+    def test_free_remote_boards(self, get):
+        for source, row in (
+            (
+                "Jobicy",
+                {
+                    "url": "https://jobicy.com/jobs/41-dev",
+                    "jobTitle": "Developer",
+                    "companyName": "Test",
+                    "jobType": ["full-time"],
+                    "jobGeo": "EU",
+                    "annualSalaryMin": 75000,
+                    "annualSalaryMax": 92000,
+                    "salaryCurrency": "EUR",
+                    "jobDescription": "<p>Requires 3 years of experience.</p>",
+                },
+            ),
+            (
+                "Remotive",
+                {
+                    "url": "https://remotive.com/remote-jobs/developer/4",
+                    "title": "Developer",
+                    "company_name": "Test",
+                    "job_type": "full_time",
+                    "candidate_required_location": "EU",
+                    "salary": "EUR 75000 - 92000",
+                    "description": "<p>Requires 3 years of experience.</p>",
+                },
+            ),
+        ):
+            get.return_value.json.return_value = {
+                "jobs": [row, {**row, "requiresPayment": True}]
+            }
+            (job,) = catalog._fetch(source, catalog.FEEDS[source])
+            self.assertTrue(job["remote"])
+            self.assertEqual(job["source"], source)
+            self.assertEqual(job["location"], "EU")
+            self.assertIn("92000", job["salary"])
+            self.assertIn("full-time", job["snippet"])
+            self.assertIn("3 years", job["snippet"])
+            self.assertNotIn("Authorization", get.call_args.kwargs["headers"])
+
+    def test_public_hiring_posts_require_actionable_links(self):
+        with patch.dict(
+            os.environ,
+            {
+                "RAMLAL_SEARXNG_URL": "https://search.example",
+                "RAMLAL_SEARCH_QUERY": "backend",
+            },
+        ):
+            self.boards = configured_boards()
+        for provider, post in (
+            (
+                "LinkedIn posts",
+                "https://www.linkedin.com/posts/recruiter_hiring-activity-839458",
+            ),
+            ("X", "https://x.com/hiring_team/status/12345"),
+        ):
+            key = next(k for k, v in self.boards.items() if v.provider == provider)
+            apply_url = "https://boards.greenhouse.io/acme/jobs/393939"
+            content = f"We're hiring a Backend Engineer at Acme. Apply now {apply_url}."
+            invalid = [
+                {"url": post, "content": "Hiring a developer. DM me."},
+                {"url": post, "content": f"We are not hiring. {apply_url}"},
+                {
+                    "url": post,
+                    "content": content.replace(apply_url, "https://example.com/"),
+                },
+                {"url": "https://untrusted.example/posts/123", "content": content},
+                {"url": post, "content": content + " Pay $20 to apply."},
+            ]
+            jobs, _ = self.fetch(key, {"results": invalid})
+            self.assertEqual(jobs, [])
+            jobs, opts = self.fetch(
+                key, {"results": invalid + [{"url": post, "content": content}]}
+            )
+            self.assertEqual(len(jobs), 1)
+            self.assertEqual(jobs[0]["title"], "Backend Engineer")
+            self.assertEqual(jobs[0]["company"], "Acme")
+            self.assertEqual(jobs[0]["source"], provider)
+            self.assertEqual(jobs[0]["url"], apply_url)
+            self.assertTrue(opts["params"]["q"].startswith('backend "hiring"'))
+            self.assertEqual(opts["params"]["format"], "json")
+
+    def test_board_compensation(self):
+        jobs, _ = self.fetch(
+            "Ashby/linear",
+            {
+                "jobs": [
+                    {
+                        "title": "Developer",
+                        "jobUrl": "https://jobs.ashbyhq.com/linear/1",
+                        "compensation": {"compensationTierSummary": "$130k - $165k"},
+                    }
+                ]
+            },
+        )
+        self.assertEqual(jobs[0]["salary"], "$130k - $165k")
+        jobs, _ = self.fetch(
+            "Lever/spotify",
+            [
+                {
+                    "text": "Developer",
+                    "hostedUrl": "https://jobs.lever.co/spotify/3535",
+                    "salaryRange": {
+                        "min": 90000,
+                        "max": 135000,
+                        "interval": "per-year",
+                        "currency": "USD",
+                    },
+                }
+            ],
+        )
+        self.assertEqual(jobs[0]["salary"], "USD 90,000 – 135,000 per-year")
 
     def test_operator_board_map(self):
         with (

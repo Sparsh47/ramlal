@@ -215,7 +215,7 @@ def jobs_for(user_id):
 APPLIED = {"Applied", "Interviewing", "Offer", "Rejected"}
 
 
-def job_data(match, job, label):
+def job_data(user, match, job, label):
     return {
         "id": job.id,
         "title": job.title,
@@ -232,6 +232,11 @@ def job_data(match, job, label):
         "score": match.score,
         "reasons": match.reasons,
         "analysis": match.analysis,
+        "recommended": (
+            user.onboarded
+            and not job.fee_gated
+            and match.analysis.get("screened_revision") == user.revision
+        ),
         "resume_id": match.resume_id,
         "resume_label": label,
         "status": match.status,
@@ -273,11 +278,16 @@ def get_jobs(
         )
     if status:
         query = query.where(Match.status == status)
+    # Avoid loading descriptions for previously recommended jobs after a
+    # résumé or preference change. History stays available in Saved and Pipeline.
+    query = query.where(
+        (Match.status != "New")
+        | (Match.analysis["screened_revision"].as_integer() == user.revision)
+    )
     return [
-        job_data(*row)
+        item
         for row in db.execute(query.order_by(Match.score.desc(), Listing.id.desc()))
-        # Keep explicitly tracked applications and saved jobs available to their owner.
-        if row.Match.status != "New" or not row.Listing.fee_gated
+        if (item := job_data(user, *row))["status"] != "New" or item["recommended"]
     ]
 
 
@@ -341,7 +351,7 @@ def edit_job(
         run_id, created = enqueue(db, user)
         if created:
             tasks.add_task(run_task, run_id)
-    result = job_data(*row)
+    result = job_data(user, *row)
     db.commit()
     return result
 

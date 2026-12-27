@@ -41,6 +41,7 @@ def _eligible(user_id: int):
         .where(
             Match.user_id == user_id,
             Match.status == "Saved",
+            Match.analysis["screened_revision"].as_integer() == User.revision,
             Match.applied_at.is_(None),
             Match.retry_count < 3,
             Match.agent_failure_reason == "",

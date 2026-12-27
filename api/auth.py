@@ -17,6 +17,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from lib.db import SessionLocal, utc_now
+from lib.experience import resume_months
 from lib.models import Login, Resume, User
 
 router = APIRouter(prefix="/api")
@@ -141,7 +142,7 @@ def current_user(request: Request, response: Response, db: Database) -> User:
 
 def user_data(user: User, db: Session) -> dict:
     resumes = db.execute(
-        select(Resume.id, Resume.label, Resume.filename, Resume.created_at)
+        select(Resume.id, Resume.label, Resume.filename, Resume.created_at, Resume.text)
         .where(Resume.user_id == user.id)
         .order_by(Resume.id)
     ).mappings()
@@ -156,7 +157,16 @@ def user_data(user: User, db: Session) -> dict:
         ),
         "settings": user.settings,
         "preferences": user.preferences,
-        "resumes": [dict(row) for row in resumes],
+        "resumes": [
+            {
+                "id": row["id"],
+                "label": row["label"],
+                "filename": row["filename"],
+                "created_at": row["created_at"],
+                "experience_months": resume_months(row["text"]),
+            }
+            for row in resumes
+        ],
     }
 
 
@@ -230,7 +240,9 @@ def logout(request: Request, response: Response, db: Database):
     _check_origin(request)
     token = request.cookies.get(COOKIE_NAME, "")
     expected = request.headers.get("x-workspace-id")
-    if expected and expected != str(db.scalar(select(Login.user_id).filter_by(token_hash=token_hash(token)))):
+    if expected and expected != str(
+        db.scalar(select(Login.user_id).filter_by(token_hash=token_hash(token)))
+    ):
         raise HTTPException(401, "The signed-in account changed.")
     db.execute(delete(Login).where(Login.token_hash == token_hash(token)))
     db.commit()

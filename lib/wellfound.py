@@ -83,6 +83,26 @@ def _card(anchor, url):
     }
 
 
+def _salary(salary):
+    if not isinstance(salary, dict):
+        return ""
+    value = salary.get("value")
+    if not isinstance(value, dict):
+        return ""
+    low = value.get("minValue", value.get("value"))
+    high = value.get("maxValue", low)
+    currency = salary.get("currency")
+    if not (
+        isinstance(low, (int, float))
+        and isinstance(high, (int, float))
+        and currency
+        and 0 < low <= high
+    ):
+        return ""
+    amount = f"{low:,}" if low == high else f"{low:,} – {high:,}"
+    return f"{currency} {amount} {value.get('unitText', '')}".strip()
+
+
 def parse_role_page(body: str) -> list[dict]:
     document = html.fromstring(body)
     jobs: dict[str, dict] = {}
@@ -121,6 +141,8 @@ def parse_role_page(body: str) -> list[dict]:
                     "remote": row.get("jobLocationType") == "TELECOMMUTE",
                     "description": row.get("description"),
                     "created_at": row.get("datePosted"),
+                    "employment_type": row.get("employmentType"),
+                    "salary": _salary(row.get("baseSalary")),
                 }
     for anchor in document.xpath('//a[contains(@href, "/jobs/")]'):
         url = _url(anchor.get("href"))
