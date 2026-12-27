@@ -89,7 +89,7 @@ class ExperienceTest(unittest.TestCase):
                     text="Software Engineer Python Django SQL with 2 years experience",
                 ),
                 SimpleNamespace(
-                    id=2, text="Backend Developer Python with 4 years experience"
+                    id=2, text="Backend Developer Python SQL with 4 years experience"
                 ),
             ]
         )
@@ -102,6 +102,15 @@ class ExperienceTest(unittest.TestCase):
             salary="",
         )
         prefs = {"roles": ["Software engineer"]}
+        # A résumé that clears the years check can still miss the score cutoff.
+        weak = prepare_resumes(
+            [
+                SimpleNamespace(
+                    id=3, text="Backend Developer Python with 4 years experience"
+                )
+            ]
+        )
+        self.assertIsNone(recommendation(listing, weak, prefs, 8))
         result = recommendation(listing, resumes, prefs, 8)
         self.assertEqual(result["resume_id"], 2)
         self.assertEqual(result["analysis"]["resume_months"], 48)

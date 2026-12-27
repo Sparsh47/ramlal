@@ -1,3 +1,9 @@
+// The API enforces this cutoff. Also screen older responses during deployment.
+export const scoreCutoff = 7
+export function inboxEligible(job) {
+  return job.score > scoreCutoff && (job.recommended !== false || job.status === 'Dismissed')
+}
+
 export const clearFilters = {
   query: '', status: '', location: '', remote: false, minScore: 0, days: 0, from: '', to: '',
   boards: [], visa: '', pay: '', amount: '', currency: 'USD', period: 'year', employment: '', fresh: false,

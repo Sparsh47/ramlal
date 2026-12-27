@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { clearFilters, hasFilters, jobFacts, jobSource, matchesDetails, normalizeFilters, tenure } from '../src/jobFilters.js'
+import { clearFilters, hasFilters, inboxEligible, jobFacts, jobSource, matchesDetails, normalizeFilters, tenure } from '../src/jobFilters.js'
 
 const matches = (job, prefs) => matchesDetails(job, { ...clearFilters, ...prefs })
 
@@ -63,4 +63,10 @@ test('job type and freshness combine with board and visa', () => {
   assert.equal(matches({ ...job, stale: true }, prefs), false)
   assert.equal(matches({ ...job, reposts: 2 }, prefs), false)
   assert.equal(matches({ ...job, source: 'Wellfound' }, prefs), false)
+})
+
+test('inbox cutoff excludes 7 even for old recommendations or cleared filters', () => {
+  for (const score of [0, 6.9, 7, undefined]) assert.equal(inboxEligible({ score, recommended: true }), false)
+  assert.ok(inboxEligible({ score: 7.1, recommended: true }))
+  assert.equal(inboxEligible({ score: 9.9, recommended: false }), false)
 })

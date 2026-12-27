@@ -15,6 +15,7 @@ from config.tinyfish_client import fetch_job_details, normalize_url, search_jobs
 from lib.db import get_existing_urls_db, materialize_resume, save_to_db
 from lib.job_access import requires_payment
 from lib.job_scorer import score_all_jobs, score_job
+from lib.matching import SCORE_CUTOFF
 from lib.query_builder import build_search_queries
 
 logger = logging.getLogger(__name__)
@@ -138,7 +139,7 @@ def run():
                 rescored["auto_apply_ready"] = True
                 rescored["scored_on"] = "full_jd"
                 fetch_ok += 1
-                if rescored.get("score", 0) >= 7:
+                if rescored.get("score", 0) > SCORE_CUTOFF:
                     final_jobs.append(rescored)
                     log(f"    ✓ score={rescored.get('score')} auto_apply=True → KEPT")
                 else:
@@ -148,7 +149,7 @@ def run():
                 rescored["auto_apply_ready"] = False
                 rescored["scored_on"] = "snippet"
                 fetch_fail += 1
-                if rescored.get("score", 0) >= 7:
+                if rescored.get("score", 0) > SCORE_CUTOFF:
                     final_jobs.append(rescored)
                     log(
                         f"    ✓ score={rescored.get('score')} auto_apply=False (snippet) → KEPT"
@@ -181,19 +182,28 @@ def _print_summary(start: datetime, found: int, phase1: int, saved: int):
     log(f"Run complete in {mins}m {secs}s")
     log(f"  Jobs found (new URLs):     {found}")
     log(f"  Passed Phase 1 (score>=6): {phase1}")
-    log(f"  Saved to DB (score>=7):    {saved}")
+    log(f"  Saved to DB (score>{SCORE_CUTOFF:g}):     {saved}")
     log("=" * 60)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument(
+    commands = parser.add_mutually_exclusive_group()
+    commands.add_argument(
+        "--rebuild-jobs", action="store_true",
+        help="Replace generated workspace jobs from fresh feeds and rescore all profiles. Keep tracked history.",
+    )
+    commands.add_argument(
         "--sync", action="store_true",
         help="Refresh the shared catalog and score jobs for onboarded users",
     )
     args = parser.parse_args()
     try:
-        if args.sync:
+        if args.rebuild_jobs:
+            from lib.sync import rebuild_jobs
+
+            rebuild_jobs()
+        elif args.sync:
             from lib.sync import sync_all
 
             sync_all()

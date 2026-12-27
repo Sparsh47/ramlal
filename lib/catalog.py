@@ -339,23 +339,27 @@ def _publish(
 ):
     """Commit one source atomically. An expired worker cannot overwrite a newer refresh."""
     with SessionLocal.begin() as db:
-        state = db.get(FeedState, source, with_for_update=True)
-        if state is None or state.lease_until != lease_until:
-            return False
-        if jobs:
-            unique = {job["url"]: job for job in jobs}
-            _store(db, [unique[url] for url in sorted(unique)])
-        if retry_at is None:
-            # A valid empty board should not be fetched again for every account.
-            state.refreshed_at = utc_now()
-        if source == "Remotive" and retry_at is not None:
-            retry_at = max(retry_at, utc_now() + timedelta(hours=6))
-        state.retry_after = retry_at
-        state.lease_until = None
-        return retry_at is None
+        return publish_feed(db, source, lease_until, jobs, retry_at)
 
 
-def refresh_catalog(progress, force: bool = False) -> int:
+def publish_feed(db, source, lease_until, jobs, retry_at):
+    state = db.get(FeedState, source, with_for_update=True)
+    if state is None or state.lease_until != lease_until:
+        return False
+    if jobs:
+        unique = {job["url"]: job for job in jobs}
+        _store(db, [unique[url] for url in sorted(unique)])
+    if retry_at is None:
+        # A valid empty board should not be fetched again for every account.
+        state.refreshed_at = utc_now()
+    if source == "Remotive" and retry_at is not None:
+        retry_at = max(retry_at, utc_now() + timedelta(hours=6))
+    state.retry_after = retry_at
+    state.lease_until = None
+    return retry_at is None
+
+
+def refresh_catalog(progress, force: bool = False, *, publish=_publish) -> int:
     """Report on the caller thread. Every source can fail independently."""
     started = utc_now()
     deadline = time.monotonic() + _BATCH_SECONDS
@@ -398,7 +402,7 @@ def refresh_catalog(progress, force: bool = False) -> int:
                     log.warning("%s feed unavailable (%s)", source, type(exc).__name__)
                     log.debug("Job feed failed", exc_info=True)
                     jobs, retry_at = [], utc_now() + _COOLDOWN
-                ok = _publish(source, lease_until, jobs, retry_at)
+                ok = publish(source, lease_until, jobs, retry_at)
                 report(source, ok, f"{len(jobs)} jobs" if ok else "unavailable")
         else:
             time.sleep(min(remaining, 0.3))
@@ -417,7 +421,7 @@ def refresh_catalog(progress, force: bool = False) -> int:
 
     for future, source in pending.items():
         future.cancel()
-        _publish(source, lease_until, [], utc_now() + _COOLDOWN)
+        publish(source, lease_until, [], utc_now() + _COOLDOWN)
         report(source, False, "timed out")
     for source in waiting:
         report(source, False, "still refreshing")

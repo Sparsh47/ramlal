@@ -8,6 +8,9 @@ from datetime import datetime, timezone
 
 from lib.experience import requirement, resume_months
 
+# Compare the final, displayed score, including feedback and rounding.
+SCORE_CUTOFF = 7.0
+
 # Known skills give precise, readable chips. Title and description overlap also
 # contribute for occupations and specialist terms outside this vocabulary.
 _SKILLS = """
@@ -391,6 +394,8 @@ def recommendation(listing, resumes, preferences, revision, feedback=()):
     if not eligible:
         return None
     match = best_match(listing, eligible, preferences, feedback)
+    if match["score"] <= SCORE_CUTOFF:
+        return None
     resume = next(r for r in eligible if r.id == match["resume_id"])
     match["analysis"].update(
         screened_revision=revision,

@@ -69,6 +69,7 @@ class Listing(Base):
     source: Mapped[str] = mapped_column(default="")
     posted_at: Mapped[datetime | None]
     date_found: Mapped[datetime] = mapped_column(default=utc_now)
+    active: Mapped[bool] = mapped_column(default=True, server_default="true")
     last_seen_at: Mapped[datetime] = mapped_column(default=utc_now)
     auto_apply_ready: Mapped[bool] = mapped_column(default=False)
     reposts: Mapped[int] = mapped_column(default=0)

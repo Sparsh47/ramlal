@@ -36,12 +36,19 @@ def migrate(direction: str = "up") -> None:
         version = conn.scalar(
             text("SELECT coalesce(max(version), 0) FROM ramlal_migrations")
         )
-        if version > 3:
+        if version > 4:
             raise RuntimeError("The database uses a newer workspace schema")
         if direction == "up" and version == 0:
             # Refuse to take ownership of unrelated preexisting tables.
             Base.metadata.create_all(bind=conn, tables=WORKSPACE_V1, checkfirst=False)
             conn.execute(text("INSERT INTO ramlal_migrations (version) VALUES (1)"))
+        # Install before the v3 alias backfill, which reads all Listing columns.
+        if direction == "up" and 0 < version < 4:
+            conn.execute(
+                text(
+                    "ALTER TABLE listings ADD COLUMN IF NOT EXISTS active BOOLEAN NOT NULL DEFAULT true"
+                )
+            )
         if direction == "up" and version < 2:
             Base.metadata.tables[FeedState.__tablename__].create(bind=conn)
             conn.execute(text("INSERT INTO ramlal_migrations (version) VALUES (2)"))
@@ -51,8 +58,12 @@ def migrate(direction: str = "up") -> None:
             Base.metadata.tables[ListingAlias.__tablename__].create(bind=conn)
             backfill_aliases(conn)
             conn.execute(text("INSERT INTO ramlal_migrations (version) VALUES (3)"))
+        if direction == "up" and version < 4:
+            conn.execute(text("INSERT INTO ramlal_migrations (version) VALUES (4)"))
         if direction != "up":
             target = max(version - 1, 0) if direction == "down-one" else 0
+            if target < 4 <= version:
+                conn.execute(text("ALTER TABLE listings DROP COLUMN active"))
             if target < 3 <= version:
                 Base.metadata.tables[ListingAlias.__tablename__].drop(bind=conn)
             if target < 2 <= version:

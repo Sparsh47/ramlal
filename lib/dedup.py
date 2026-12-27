@@ -220,6 +220,7 @@ def merge_listings(db, jobs):
                 if digest and listing.fingerprint != digest:
                     listing.fingerprint = digest
                     by_digest[digest].append(listing)
+            listing.active = True
             listing.last_seen_at = now
 
         if url not in seen:

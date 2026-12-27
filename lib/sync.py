@@ -7,13 +7,13 @@ import threading
 from contextlib import asynccontextmanager
 from datetime import timedelta
 
-from sqlalchemy import and_, or_, select, text, update
+from sqlalchemy import and_, delete, or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import SQLAlchemyError
 
 from lib.catalog import refresh_catalog
 from lib.db import SessionLocal, engine, utc_now
-from lib.matching import prepare_feedback, prepare_resumes, recommendation
+from lib.matching import SCORE_CUTOFF, prepare_feedback, prepare_resumes, recommendation
 from lib.models import Listing, Match, Resume, SyncRun, User
 
 logger = logging.getLogger(__name__)
@@ -56,39 +56,41 @@ def enqueue(db, user, kind="sync", *, job_ids=None):
     return run.id, True
 
 
-def score_account(user_id, revision, progress, fetch=True):
-    with SessionLocal() as db:
-        user = db.get(User, user_id)
-        if user is None or user.revision != revision:
-            return 0, None
-        preferences = user.preferences
-        resumes = prepare_resumes(
-            db.scalars(
-                select(Resume).filter_by(user_id=user_id).order_by(Resume.id)
-            ).all()
+def _resumes(db, user_id):
+    return prepare_resumes(
+        db.execute(
+            select(Resume.id, Resume.text)
+            .filter_by(user_id=user_id)
+            .order_by(Resume.id)
         )
-        if not resumes:
-            return 0, None
-    # No connection is held while refreshing the public, account-independent feeds.
-    sources = refresh_catalog(progress) if fetch else None
-    with SessionLocal() as db:
-        jobs = [
-            job
-            for job in db.scalars(select(Listing).order_by(Listing.id))
-            if not job.fee_gated
-        ]
-        feedback = prepare_feedback(
-            db.execute(
-                select(Match.feedback, Listing, Match.analysis)
-                .join(Listing, Match.job_id == Listing.id)
-                .where(
-                    Match.user_id == user_id,
-                    Match.status == "Dismissed",
-                    Match.feedback != "",
-                )
+    )
+
+
+def _catalog(db):
+    return [
+        job
+        for job in db.scalars(
+            select(Listing).where(Listing.active).order_by(Listing.id)
+        )
+        if not job.fee_gated
+    ]
+
+
+def _feedback(db, user_id):
+    return prepare_feedback(
+        db.execute(
+            select(Match.feedback, Listing, Match.analysis)
+            .join(Listing, Match.job_id == Listing.id)
+            .where(
+                Match.user_id == user_id,
+                Match.status == "Dismissed",
+                Match.feedback != "",
             )
         )
+    )
 
+
+def _recommendations(user_id, revision, preferences, resumes, feedback, jobs, progress):
     progress(0, len(jobs), f"Checking {len(jobs)} jobs against your résumé")
     rows = []
     for index, listing in enumerate(jobs, 1):
@@ -102,31 +104,70 @@ def score_account(user_id, revision, progress, fetch=True):
                 f"Checked {index} of {len(jobs)} · {len(rows)} matches",
             )
 
+    return rows
+
+
+def _untracked():
+    # Even a job still labelled New can have private notes or a reminder.
+    return and_(
+        Match.status == "New",
+        Match.notes == "",
+        Match.follow_up.is_(None),
+        Match.applied_at.is_(None),
+        Match.feedback == "",
+        Match.retry_count == 0,
+        Match.agent_failure_reason == "",
+        Match.last_attempted_at.is_(None),
+    )
+
+
+def _replace_matches(db, user_id, rows):
+    stale = and_(
+        Match.user_id == user_id,
+        Match.job_id.not_in([row["job_id"] for row in rows]),
+    )
+    db.execute(delete(Match).where(stale, _untracked()))
+    db.execute(
+        update(Match)
+        .where(stale, Match.analysis.has_key("screened_revision"))
+        .values(analysis=Match.analysis.delete_path(["screened_revision"]))
+    )
+    for offset in range(0, len(rows), 500):
+        stmt = insert(Match).values(rows[offset : offset + 500])
+        db.execute(
+            stmt.on_conflict_do_update(
+                index_elements=["user_id", "job_id"],
+                set_={
+                    k: stmt.excluded[k]
+                    for k in ("resume_id", "score", "reasons", "analysis")
+                },
+            )
+        )
+
+
+def score_account(user_id, revision, progress, fetch=True):
+    with SessionLocal() as db:
+        user = db.get(User, user_id)
+        if user is None or user.revision != revision:
+            return 0, None
+        preferences = user.preferences
+        resumes = _resumes(db, user_id)
+        if not resumes:
+            return 0, None
+    # No connection is held while refreshing the public, account-independent feeds.
+    sources = refresh_catalog(progress) if fetch else None
+    with SessionLocal() as db:
+        jobs = _catalog(db)
+        feedback = _feedback(db, user_id)
+
+    rows = _recommendations(
+        user_id, revision, preferences, resumes, feedback, jobs, progress
+    )
     with SessionLocal.begin() as db:
         account = lock_account(db, user_id)
         if not account or account.revision != revision:
             return 0, sources
-        # Retain all private state, even if a previously suitable job has changed.
-        db.execute(
-            update(Match)
-            .where(
-                Match.user_id == user_id,
-                Match.analysis.has_key("screened_revision"),
-                Match.job_id.not_in([row["job_id"] for row in rows]),
-            )
-            .values(analysis=Match.analysis.delete_path(["screened_revision"]))
-        )
-        for offset in range(0, len(rows), 500):
-            stmt = insert(Match).values(rows[offset : offset + 500])
-            db.execute(
-                stmt.on_conflict_do_update(
-                    index_elements=["user_id", "job_id"],
-                    set_={
-                        k: stmt.excluded[k]
-                        for k in ("resume_id", "score", "reasons", "analysis")
-                    },
-                )
-            )
+        _replace_matches(db, user_id, rows)
     return len(rows), sources
 
 
@@ -196,8 +237,13 @@ def _execute(run_id, fetch):
             count = result["total"]
         else:
             count, sources = score_account(user_id, revision, report, fetch)
-            result = {"updated_count": count, "sources": sources, "screened": True}
-            message = f"Found {count} matching jobs"
+            result = {
+                "updated_count": count,
+                "sources": sources,
+                "screened": True,
+                "score_cutoff": SCORE_CUTOFF,
+            }
+            message = f"Found {count} matches above {SCORE_CUTOFF:g}"
             if sources == 0:
                 message += " · No fresh sources available"
         report(count, count, message, status="completed", results=result)
@@ -332,7 +378,8 @@ def _upgrade_inboxes():
             .where(
                 SyncRun.user_id == User.id,
                 SyncRun.kind == "sync",
-                SyncRun.results["screened"].as_boolean().is_(True),
+                SyncRun.status == "completed",
+                SyncRun.results["score_cutoff"].as_float() == SCORE_CUTOFF,
             )
             .exists()
         )
@@ -367,3 +414,113 @@ def sync_all():
             run_id, created = enqueue(db, lock_account(db, account_id))
         if created:
             run_task(run_id, fetch=False)
+
+
+def _rebuild_in_transaction(db, batches):
+    """Swap generated results for all accounts without losing private tracking."""
+    from lib.catalog import publish_feed
+
+    db.execute(text("SET LOCAL lock_timeout = '5s'"))
+    users = db.scalars(select(User).order_by(User.id).with_for_update()).all()
+    profiles = []
+    for user in users:
+        if not db.scalar(
+            text("SELECT pg_try_advisory_xact_lock(hashtext('ramlal:worker'), :owner)"),
+            {"owner": user.id},
+        ):
+            raise RuntimeError(
+                "A job sync or application is running. Retry after it finishes."
+            )
+        if user.onboarded:
+            resumes = _resumes(db, user.id)
+            if not resumes:
+                raise RuntimeError(
+                    "An onboarded account lacks a readable résumé. No jobs replaced."
+                )
+            profiles.append((user, resumes))
+    if not profiles:
+        raise RuntimeError("No onboarded accounts with résumés. No jobs replaced.")
+
+    db.execute(text("SELECT pg_advisory_xact_lock(hashtext('ramlal:catalog-write'))"))
+    db.execute(delete(Match).where(_untracked()))
+    db.execute(
+        delete(Listing).where(
+            ~select(Match.job_id).where(Match.job_id == Listing.id).exists()
+        )
+    )
+    # History remains addressable, but an old URL must be observed again before
+    # it can be recommended to this or any other workspace.
+    db.execute(update(Listing).values(active=False))
+    sources = 0
+    for source, (lease, jobs, retry_at) in sorted(batches.items()):
+        ok = publish_feed(db, source, lease, jobs, retry_at)
+        if retry_at is None and not ok:
+            raise RuntimeError(
+                "A concurrent refresh replaced a feed lease. Retry the rebuild."
+            )
+        sources += int(ok)
+    db.flush()
+    catalog = _catalog(db)
+    if not catalog:
+        raise RuntimeError("No fresh listings available. No jobs replaced.")
+    total = 0
+    for user, resumes in profiles:
+        rows = _recommendations(
+            user.id,
+            user.revision,
+            user.preferences,
+            resumes,
+            _feedback(db, user.id),
+            catalog,
+            lambda *_: None,
+        )
+        _replace_matches(db, user.id, rows)
+        total += len(rows)
+        db.add(
+            SyncRun(
+                user_id=user.id,
+                kind="sync",
+                status="completed",
+                completed=len(rows),
+                total=len(rows),
+                message=f"Found {len(rows)} matches above {SCORE_CUTOFF:g}",
+                results={
+                    "screened": True,
+                    "score_cutoff": SCORE_CUTOFF,
+                    "updated_count": len(rows),
+                    "sources": sources,
+                },
+            )
+        )
+    return len(catalog), len(profiles), total
+
+
+def rebuild_jobs():
+    """Fetch first. Only replace generated data when usable listings arrive."""
+    from lib.migrate import migrate
+
+    migrate()
+    batches = {}
+
+    def stage(source, lease, jobs, retry_at):
+        batches[source] = (lease, jobs, retry_at)
+        return retry_at is None
+
+    refresh_catalog(
+        lambda done, total, message: print(message, flush=True),
+        force=True,
+        publish=stage,
+    )
+    if not any(jobs for _, jobs, _ in batches.values()):
+        # Record provider cooldowns even when nothing can be rebuilt.
+        from lib.catalog import publish_feed
+
+        with SessionLocal.begin() as db:
+            for source, (lease, jobs, retry_at) in sorted(batches.items()):
+                publish_feed(db, source, lease, jobs, retry_at)
+        raise RuntimeError("No fresh listings returned. Existing jobs kept.")
+    with SessionLocal.begin() as db:
+        checked, accounts, total = _rebuild_in_transaction(db, batches)
+    print(
+        f"Rebuild committed. Checked {checked} listings for {accounts} accounts. {total} matches above {SCORE_CUTOFF:g}."
+    )

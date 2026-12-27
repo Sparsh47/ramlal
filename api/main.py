@@ -23,6 +23,7 @@ from api.events import router as events_router
 from api.settings import router as settings_router
 from api.tailoring import router as tailoring_router
 from lib.db import utc_now
+from lib.matching import SCORE_CUTOFF
 from lib.migrate import migrate
 from lib.models import Listing, Match, Resume, SyncRun, User
 from lib.sync import enqueue, lifespan, lock_account, run_task
@@ -234,6 +235,8 @@ def job_data(user, match, job, label):
         "analysis": match.analysis,
         "recommended": (
             user.onboarded
+            and job.active
+            and match.score > SCORE_CUTOFF
             and not job.fee_gated
             and match.analysis.get("screened_revision") == user.revision
         ),
@@ -282,7 +285,10 @@ def get_jobs(
     # résumé or preference change. History stays available in Saved and Pipeline.
     query = query.where(
         (Match.status != "New")
-        | (Match.analysis["screened_revision"].as_integer() == user.revision)
+        | (
+            (Match.score > SCORE_CUTOFF)
+            & (Match.analysis["screened_revision"].as_integer() == user.revision)
+        )
     )
     return [
         item

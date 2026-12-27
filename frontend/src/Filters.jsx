@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { BookmarkPlus, CalendarDays, Check, ChevronDown, MapPin, Minus, Plus, X } from 'lucide-react'
 import { Action, DateField, Field, Form, Picker, TextBox, Toggle } from './Controls'
-import { boardNames, clearFilters, normalizeFilters } from './jobFilters'
+import { boardNames, clearFilters, normalizeFilters, scoreCutoff } from './jobFilters'
 import './filters.css'
 
 const statuses = [['', 'Any status'], 'New', 'Saved', 'Applied', 'Interviewing', 'Offer', 'Rejected', 'Dismissed']
@@ -10,7 +10,7 @@ const visas = [['', 'Any policy'], ['yes', 'Offered'], ['no', 'Unavailable'], ['
 const contracts = [['', 'Any type'], ['full', 'Full-time'], ['part', 'Part-time'], ['contract', 'Contract'], ['intern', 'Internship']]
 const payOptions = [['', 'Any salary'], ['listed', 'Pay disclosed'], ['minimum', 'Set minimum']]
 
-export function Filters({ jobs, filters, setFilters, settings, change, onClose, notify }) {
+export function Filters({ inbox, jobs, filters, setFilters, settings, change, onClose, notify }) {
   const panel = useRef(null)
   const [draft, setDraft] = useState(() => normalizeFilters(filters))
   const [range, setRange] = useState(Boolean(filters.from || filters.to))
@@ -19,6 +19,8 @@ export function Filters({ jobs, filters, setFilters, settings, change, onClose, 
   const [expanded, setExpanded] = useState(Boolean(draft.boards.length))
   const presets = Array.isArray(settings.presets) ? settings.presets : []
   const boards = [...new Set([...jobs.flatMap(boardNames), ...draft.boards])].sort()
+  const baseline = inbox ? scoreCutoff : 0
+  const score = Math.max(baseline, draft.minScore)
   const invalidDates = draft.from && draft.to && draft.from > draft.to
   const invalidPay = draft.pay === 'minimum' && !(Number(draft.amount) > 0)
 
@@ -133,9 +135,9 @@ export function Filters({ jobs, filters, setFilters, settings, change, onClose, 
       {choice('status', 'Status', statuses)}
       <div className="job-filter-row">Minimum score
         <span className="score-stepper">
-          <Action aria-label="Decrease score" disabled={draft.minScore <= 0} onClick={() => edit({ minScore: Math.max(0,draft.minScore - 0.5) })}><Minus size={15}/></Action>
-          <output>{draft.minScore || 'Any'}</output>
-          <Action aria-label="Increase score" disabled={draft.minScore >= 10} onClick={() => edit({ minScore: Math.min(10,draft.minScore + 0.5) })}><Plus size={15}/></Action>
+          <Action aria-label="Decrease score" disabled={score <= baseline} onClick={() => edit({ minScore: score - 0.5 > baseline ? score - 0.5 : 0 })}><Minus size={15}/></Action>
+          <output>{score > baseline ? score : inbox ? `Above ${baseline}` : 'Any'}</output>
+          <Action aria-label="Increase score" disabled={score >= 10} onClick={() => edit({ minScore: Math.min(10, score + 0.5) })}><Plus size={15}/></Action>
         </span>
       </div>
       <div role="group" aria-label="Date posted">

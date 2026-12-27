@@ -22,7 +22,7 @@ import { Auth, Profile } from './Account'
 import { Appearance } from './Appearance'
 import { Commands } from './Commands'
 import { Filters } from './Filters'
-import { clearFilters, hasFilters, jobSource, matchesDetails } from './jobFilters'
+import { clearFilters, hasFilters, inboxEligible, jobSource, matchesDetails } from './jobFilters'
 import { Pipeline } from './Pipeline'
 import { Detail, JobRow } from './Jobs'
 import { api } from './api'
@@ -39,7 +39,7 @@ const pipelineStages = ['Saved', 'Applied', 'Interviewing', 'Offer', 'Rejected']
 function filterJobs(jobs, page, filters, settings, sort, now) {
   const query = filters.query.trim().toLowerCase()
   const result = jobs.filter((job) => {
-    if (page === 'Inbox' && !filters.status && job.recommended === false && job.status !== 'Dismissed') return false
+    if (page === 'Inbox' && !inboxEligible(job)) return false
     if (page === 'Saved' && job.status !== 'Saved') return false
     if (page === 'Pipeline' && !pipelineStages.includes(job.status)) return false
     if (!matchesDetails(job, filters)) return false
@@ -443,7 +443,7 @@ function Workspace({ user, setUser }) {
                     Filters
                   </Action>
                   {modal === 'filters' && (
-                    <Filters {...{ jobs, filters, setFilters, settings, change, notify }} onClose={close} />
+                    <Filters inbox={page === 'Inbox'} {...{ jobs, filters, setFilters, settings, change, notify }} onClose={close} />
                   )}
                 </div>
               </div>
@@ -479,7 +479,7 @@ function Workspace({ user, setUser }) {
               ))}
               {!job && (
                 <div className="empty">
-                  {busy ? 'Loading jobs…' : page === 'Inbox' && !filtered && !filters.query ? 'No matches yet. Check your résumé and target roles.' : 'No jobs in this view'}
+                  {busy ? 'Loading jobs…' : page === 'Inbox' && !filtered && !filters.query ? 'No matches above 7 yet. Check your résumé and target roles.' : 'No jobs in this view'}
                   {filtered || filters.query ? (
                     <Action onClick={() => setFilters(clearFilters)}>Clear filters</Action>
                   ) : (

@@ -107,6 +107,43 @@ class WorkspaceTest(unittest.TestCase):
         self.assertNotIn("screened_revision", saved["analysis"])
         self.assertFalse(saved["recommended"])
 
+    @patch("lib.sync.refresh_catalog", return_value=1)
+    def test_strict_score_boundary(self, _refresh):
+        user_id = self.a.get("/api/me").json()["id"]
+        uploaded = self.a.post(
+            "/api/resume", data={"label": "Dev", "text": "Python developer Django"}
+        )
+        resume_id = uploaded.json()["user"]["resumes"][0]["id"]
+
+        def match(score):
+            return {
+                "resume_id": resume_id,
+                "score": score,
+                "reasons": "Test",
+                "analysis": {},
+            }
+
+        with patch("lib.matching.best_match", return_value=match(7.0)):
+            self.a.put(
+                "/api/preferences", json={"roles": ["Developer"]}
+            ).raise_for_status()
+        with SessionLocal.begin() as db:
+            self.assertIsNone(db.get(Match, (user_id, self.job_id)))
+        with patch("lib.matching.best_match", return_value=match(7.1)):
+            self.a.post("/api/sync").raise_for_status()
+        self.assertEqual(self.job(self.a)["score"], 7.1)
+        # Rows written before the cutoff release cannot bypass the API guard.
+        with SessionLocal.begin() as db:
+            db.get(Match, (user_id, self.job_id)).score = 7.0
+        for suffix in ("", "?status=New"):
+            self.assertNotIn(
+                self.job_id,
+                [item["id"] for item in self.a.get("/api/jobs" + suffix).json()],
+            )
+        with SessionLocal.begin() as db:
+            db.get(Match, (user_id, self.job_id)).status = "Saved"
+        self.assertFalse(self.job(self.a)["recommended"])
+
     def test_upgrade_presets(self):
         upgraded = self.a.put(
             "/api/settings",
@@ -180,7 +217,10 @@ class WorkspaceTest(unittest.TestCase):
         for client in (self.a, self.b):
             response = client.post(
                 "/api/resume",
-                data={"label": "Design", "text": "Developer and designer using Figma"},
+                data={
+                    "label": "Design",
+                    "text": "Python developer and designer using Figma",
+                },
             )
             self.assertEqual(response.status_code, 202)
         resume = self.a.post(

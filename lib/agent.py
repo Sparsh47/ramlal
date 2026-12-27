@@ -19,6 +19,7 @@ from apply import (
 )
 from lib.cover_letter import generate_cover_letter
 from lib.db import SessionLocal, utc_now
+from lib.matching import SCORE_CUTOFF
 from lib.models import Listing, Match, Resume, User
 
 
@@ -41,10 +42,12 @@ def _eligible(user_id: int):
         .where(
             Match.user_id == user_id,
             Match.status == "Saved",
+            Match.score > SCORE_CUTOFF,
             Match.analysis["screened_revision"].as_integer() == User.revision,
             Match.applied_at.is_(None),
             Match.retry_count < 3,
             Match.agent_failure_reason == "",
+            Listing.active,
             Listing.auto_apply_ready.is_(True),
             Resume.content_type == "application/pdf",
         )
