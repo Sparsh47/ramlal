@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react'
+import { AccentField, Modal, Action, Field, Picker, Toggle } from './Controls'
 import { Bookmark, Check, Palette, RotateCcw, Trash2, X } from 'lucide-react'
 import { defaults, themes } from './themes'
 import './appearance.css'
@@ -12,52 +12,35 @@ const modules = [
 ]
 
 export function Appearance({ settings, change, onClose }) {
-  const dialog = useRef(null)
   const preferences = { ...defaults, ...settings }
   const theme = themes.find((item) => item.id === preferences.theme) || themes[0]
   const accent = /^#[0-9a-f]{6}$/i.test(preferences.accent) ? preferences.accent : theme.accent
   const presets = Array.isArray(preferences.presets) ? preferences.presets : []
 
-  useEffect(() => {
-    const element = dialog.current
-    element.showModal()
-    return () => element.close()
-  }, [])
 
   return (
-    <dialog
-      className="appearance-dialog"
-      ref={dialog}
-      aria-labelledby="appearance-title"
-      onCancel={(event) => {
-        event.preventDefault()
-        onClose()
-      }}
-      onClick={(event) => {
-        if (event.target === event.currentTarget) onClose()
-      }}
-    >
+    <Modal className="appearance-dialog" aria-labelledby="appearance-title" close={onClose}>
       <div className="appearance-content">
         <header className="appearance-heading">
           <div className="appearance-heading-icon">
             <Palette size={18} aria-hidden="true" />
           </div>
           <h2 id="appearance-title">Appearance & layout</h2>
-          <button
+          <Action
             className="appearance-icon"
             type="button"
             aria-label="Close appearance settings"
             onClick={onClose}
           >
             <X size={18} />
-          </button>
+          </Action>
         </header>
         <div className="appearance-body">
           <section aria-labelledby="appearance-theme">
             <h3 id="appearance-theme">Color theme</h3>
             <div className="appearance-themes">
               {themes.map((item) => (
-                <button
+                <Action
                   type="button"
                   className="appearance-theme"
                   aria-pressed={theme.id === item.id}
@@ -74,31 +57,23 @@ export function Appearance({ settings, change, onClose }) {
                     )}
                   </span>
                   <span>{item.name}</span>
-                </button>
+                </Action>
               ))}
             </div>
             <div className="appearance-row appearance-accent-row">
-              <label htmlFor="appearance-accent">Accent color</label>
+              <Field htmlFor="appearance-accent">Accent color</Field>
               <div className="appearance-accent">
                 {preferences.accent && (
-                  <button
+                  <Action
                     type="button"
                     className="appearance-icon"
                     aria-label="Reset accent to theme default"
                     onClick={() => change({ accent: '' })}
                   >
                     <RotateCcw size={14} />
-                  </button>
+                  </Action>
                 )}
-                <label className="appearance-color" title="Choose accent color">
-                  <input
-                    type="color"
-                    id="appearance-accent"
-                    value={accent}
-                    onChange={(e) => change({ accent: e.target.value })}
-                  />
-                  <span aria-hidden="true">{accent.toUpperCase()}</span>
-                </label>
+                <AccentField key={accent} value={accent} onPick={value => change({ accent: value })} />
               </div>
             </div>
           </section>
@@ -108,39 +83,28 @@ export function Appearance({ settings, change, onClose }) {
               <span>List density</span>
               <div className="appearance-segment" role="group" aria-label="List density">
                 {densities.map((item) => (
-                  <button
+                  <Action
                     type="button"
                     key={item}
                     aria-pressed={preferences.density === item.toLowerCase()}
                     onClick={() => change({ density: item.toLowerCase() })}
                   >
                     {item}
-                  </button>
+                  </Action>
                 ))}
               </div>
             </div>
             {modules.map(([key, label]) => (
-              <label className="appearance-row appearance-module" key={key}>
+              <Field className="appearance-row appearance-module" key={key}>
                 <span>{label}</span>
-                <span className="appearance-toggle">
-                  <input
-                    type="checkbox"
-                    role="switch"
-                    checked={Boolean(preferences[key])}
-                    onChange={(e) => change({ [key]: e.target.checked })}
-                  />
-                  <span aria-hidden="true" />
-                </span>
-              </label>
+                <Toggle label={label} checked={Boolean(preferences[key])} onToggle={value => change({ [key]: value })} />
+              </Field>
             ))}
-            <label className="appearance-row">
+            <Field className="appearance-row">
               <span>Default sort</span>
-              <select value={preferences.sort} onChange={(e) => change({ sort: e.target.value })}>
-                <option value="match">Highest match</option>
-                <option value="recent">Most recent</option>
-                <option value="company">Company A–Z</option>
-              </select>
-            </label>
+              <Picker label="Default sort" value={preferences.sort} onPick={sort => change({ sort })}
+                options={[['match','Highest match'],['recent','Most recent'],['company','Company A–Z']]} />
+            </Field>
           </section>
           <section aria-labelledby="appearance-presets">
             <h3 id="appearance-presets">Saved filters</h3>
@@ -150,14 +114,14 @@ export function Appearance({ settings, change, onClose }) {
                   <li key={preset.id || preset.name}>
                     <Bookmark size={14} />
                     <span>{preset.name}</span>
-                    <button
+                    <Action
                       type="button"
                       className="appearance-icon"
                       aria-label={'Remove saved filter ' + preset.name}
                       onClick={() => change({ presets: presets.filter((_, i) => i !== index) })}
                     >
                       <Trash2 size={14} />
-                    </button>
+                    </Action>
                   </li>
                 ))}
               </ul>
@@ -167,6 +131,6 @@ export function Appearance({ settings, change, onClose }) {
           </section>
         </div>
       </div>
-    </dialog>
+    </Modal>
   )
 }

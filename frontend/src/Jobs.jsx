@@ -1,5 +1,6 @@
+import { Action, ExternalLink, Picker } from './Controls'
 import { Notes, Tailor } from './Tools'
-import { jobSource } from './jobFilters'
+import { jobSource, jobFacts, tenure } from './jobFilters'
 import { useState } from 'react'
 import {
   ArrowLeft,
@@ -7,7 +8,6 @@ import {
   Bookmark,
   BriefcaseBusiness,
   Check,
-  ChevronDown,
   CircleDollarSign,
   Clock3,
   Copy,
@@ -92,7 +92,7 @@ function posted(job) {
 
 export function JobRow({ job, active, settings, select }) {
   return (
-    <button className="job-row" aria-current={active} data-id={job.id} onClick={select}>
+    <Action className="job-row" aria-current={active} data-id={job.id} onClick={select}>
       <Company company={job.company} />
       <span className="job-summary">
         <span className="row-company">
@@ -105,10 +105,11 @@ export function JobRow({ job, active, settings, select }) {
         </span>
         <strong>{job.title}</strong>
         <span className="row-tags">
+          <span className="board-name">{jobSource(job)}</span><i />
           {job.remote ? 'Remote' : job.location || 'Location unspecified'}
-          {settings.salary && job.salary && (
+          {settings.salary && jobFacts(job).salary && (
             <>
-              <i /> {job.salary}
+              <i /> {jobFacts(job).salary}
             </>
           )}
         </span>
@@ -117,7 +118,7 @@ export function JobRow({ job, active, settings, select }) {
         <span className={job.score < 7 ? 'rating fair' : 'rating'}>{job.score.toFixed(1)}</span>
         <time title={job.posted_at || job.date_found}>{posted(job)}</time>
       </span>
-    </button>
+    </Action>
   )
 }
 
@@ -144,9 +145,9 @@ function Description({ job }) {
       {(!job.snippet || job.snippet.length < 200) && (
         <p>See the original listing for the full job description.</p>
       )}
-      <a href={job.url} target="_blank" rel="noreferrer">
+      <ExternalLink href={job.url} target="_blank" rel="noreferrer">
         View original listing <ArrowUpRight size={15} />
-      </a>
+      </ExternalLink>
     </section>
   )
 }
@@ -170,6 +171,13 @@ function Breakdown({ job }) {
           <p>{job.reasons || 'No matching evidence is available yet.'}</p>
         </div>
       </div>
+      {job.analysis.screened_revision != null && (
+        <p className="tenure-match">
+          Résumé · {tenure(job.analysis.resume_months)}
+          <span>Role {job.analysis.inferred ? 'estimate' : job.analysis.maximum_months != null ? 'range' : 'minimum'} · {tenure(job.analysis.required_months)}
+            {job.analysis.maximum_months != null && ' – ' + tenure(job.analysis.maximum_months)}</span>
+        </p>
+      )}
       {(matched.length > 0 || missing.length > 0) && (
         <div className="skills">
           {matched.map((skill) => (
@@ -211,9 +219,9 @@ export function Detail({ job, settings, patch, apply, goBack, notify, signedIn }
   }
   return (
     <article className="job-detail">
-      <button className="mobile-back" onClick={goBack}>
+      <Action className="mobile-back" onClick={goBack}>
         <ArrowLeft size={16} /> Jobs
-      </button>
+      </Action>
       <div className="detail-inner">
         <div className="detail-top">
           <Company company={job.company} />
@@ -225,15 +233,15 @@ export function Detail({ job, settings, patch, apply, goBack, notify, signedIn }
               {age !== 'Just now' && ' ago'}
             </span>
           </div>
-          <button
+          <Action
             className="icon-btn"
             onClick={copy}
             title="Copy listing link"
             aria-label="Copy listing link"
           >
             <Copy />
-          </button>
-          <a
+          </Action>
+          <ExternalLink
             className="icon-btn"
             href={job.url}
             target="_blank"
@@ -242,7 +250,7 @@ export function Detail({ job, settings, patch, apply, goBack, notify, signedIn }
             title="Original listing"
           >
             <ArrowUpRight />
-          </a>
+          </ExternalLink>
         </div>
         <h1>{job.title}</h1>
         <div className="metadata">
@@ -258,15 +266,18 @@ export function Detail({ job, settings, patch, apply, goBack, notify, signedIn }
               Remote
             </span>
           )}
-          {settings.salary && job.salary && (
+          {settings.salary && jobFacts(job).salary && (
             <span>
               <CircleDollarSign />
-              {job.salary}
+              {jobFacts(job).salary}
             </span>
           )}
           {job.stale && <span className="age-warning">Open 30+ days</span>}
           {job.reposts >= 2 && <span className="age-warning">Reposted {job.reposts} times</span>}
-          {settings.metadata && job.source && (
+          {settings.metadata && jobFacts(job).visa !== 'unknown' && <span>
+            {jobFacts(job).visa === 'yes' ? 'Visa sponsorship offered' : 'No visa sponsorship'}
+          </span>}
+          {jobSource(job) && (
             <span>
               <BriefcaseBusiness />
               {jobSource(job)}
@@ -274,40 +285,29 @@ export function Detail({ job, settings, patch, apply, goBack, notify, signedIn }
           )}
         </div>
         <div className="job-actions">
-          <button className="primary" onClick={apply}>
+          <Action className="primary" onClick={apply}>
             {job.applied ? 'View listing' : 'Apply now'} <ArrowUpRight size={16} />
-          </button>
+          </Action>
           {['Saved', 'New', 'Dismissed'].includes(job.status) && (
-            <button aria-pressed={saved} onClick={() => patch({ status: saved ? 'New' : 'Saved' })}>
+            <Action aria-pressed={saved} onClick={() => patch({ status: saved ? 'New' : 'Saved' })}>
               <Bookmark size={16} fill={saved ? 'currentColor' : 'none'} />
               {saved ? 'Saved' : 'Save'}
-            </button>
+            </Action>
           )}
-          <button onClick={() => patch({ status: dismissed ? 'New' : 'Dismissed' })}>
+          <Action onClick={() => patch({ status: dismissed ? 'New' : 'Dismissed' })}>
             <X size={16} />
             {dismissed ? 'Restore' : 'Dismiss'}
-          </button>
-          <label className="stage-control">
-            <span className="dot" />
-            {job.status}
-            <ChevronDown size={14} />
-            <select
-              aria-label="Application status"
-              value={job.status}
-              onChange={(e) => patch({ status: e.target.value })}
-            >
-              {['New', 'Saved', 'Applied', 'Interviewing', 'Offer', 'Rejected', 'Dismissed'].map((stage) => (
-                <option key={stage}>{stage}</option>
-              ))}
-            </select>
-          </label>
+          </Action>
+          <Picker className="stage-control" label="Application status" value={job.status}
+            options={['New','Saved','Applied','Interviewing','Offer','Rejected','Dismissed']}
+            onPick={status => patch({ status })} />
         </div>
         {job.agent_failure_reason && <p className="warning">{job.agent_failure_reason}</p>}
         <div className="detail-tabs">
           {['Overview', 'Job description', 'Tailor', 'Notes'].map((name) => (
-            <button key={name} aria-pressed={tab === name} onClick={() => setTab(name)}>
+            <Action key={name} aria-pressed={tab === name} onClick={() => setTab(name)}>
               {name}
-            </button>
+            </Action>
           ))}
         </div>
         {tab === 'Overview' && settings.breakdown && (

@@ -1,3 +1,5 @@
+import { Action, Field, Form, Picker, TextArea, TextBox, UploadField } from './Controls'
+import { tenure } from './jobFilters'
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import {
   ArrowLeft,
@@ -36,7 +38,7 @@ function AccountDialog({ children, title, onClose, busy = false, wide = false })
     const panel = ref.current
     panel.focus()
     function keydown(event) {
-      if (event.key === 'Escape' && closeRef.current) {
+      if (event.key === 'Escape' && closeRef.current && !panel.querySelector('.ui-pop:popover-open')) {
         event.preventDefault()
         event.stopPropagation()
         closeRef.current()
@@ -81,7 +83,7 @@ function AccountDialog({ children, title, onClose, busy = false, wide = false })
         <header className="acct-heading">
           <h2 id={titleId}>{title}</h2>
           {onClose && (
-            <button
+            <Action
               className="acct-icon"
               aria-label="Close dialog"
               type="button"
@@ -89,7 +91,7 @@ function AccountDialog({ children, title, onClose, busy = false, wide = false })
               onClick={onClose}
             >
               <X size={18} />
-            </button>
+            </Action>
           )}
         </header>
         {children}
@@ -141,39 +143,39 @@ export function Auth({ onSuccess, onClose }) {
       busy={busy}
     >
       <div className="acct-switch" aria-label="Account access">
-        <button type="button" disabled={busy} aria-pressed={!create} onClick={() => switchMode(false)}>
+        <Action type="button" disabled={busy} aria-pressed={!create} onClick={() => switchMode(false)}>
           Sign in
-        </button>
-        <button type="button" disabled={busy} aria-pressed={create} onClick={() => switchMode(true)}>
+        </Action>
+        <Action type="button" disabled={busy} aria-pressed={create} onClick={() => switchMode(true)}>
           Create account
-        </button>
+        </Action>
       </div>
-      <form className="acct-form" onSubmit={submit}>
+      <Form className="acct-form" onSubmit={submit}>
         {create && (
-          <label>
+          <Field>
             Name
-            <input
+            <TextBox
               autoComplete="name"
               value={name}
               onChange={(e) => setName(e.target.value)}
               required
               maxLength={100}
             />
-          </label>
+          </Field>
         )}
-        <label>
+        <Field>
           Email
-          <input
+          <TextBox
             type="email"
             autoComplete="email"
             value={email}
             onChange={(e) => setEmail(e.target.value)}
             required
           />
-        </label>
-        <label>
+        </Field>
+        <Field>
           Password
-          <input
+          <TextBox
             type="password"
             autoComplete={create ? 'new-password' : 'current-password'}
             minLength={create ? 8 : undefined}
@@ -183,17 +185,17 @@ export function Auth({ onSuccess, onClose }) {
             required
           />
           {create && <small>Use at least 8 characters.</small>}
-        </label>
+        </Field>
         {error && (
           <div className="acct-error" role="alert">
             {error}
           </div>
         )}
-        <button className="acct-primary" disabled={busy} type="submit">
+        <Action className="acct-primary" disabled={busy} type="submit">
           {busy ? <LoaderCircle size={16} className="acct-spin" /> : <LockKeyhole size={15} />}{' '}
           {create ? 'Create account' : 'Sign in'}
-        </button>
-      </form>
+        </Action>
+      </Form>
     </AccountDialog>
   )
 }
@@ -362,17 +364,17 @@ export function Profile({ user, onUpdate, onClose, onSignOut = undefined }) {
           <div className="acct-section-heading">
             <div>
               <h3>Resume versions</h3>
-              <p>Add a version for each type of role you want to pursue.</p>
+              <p>We check work dates and stated experience on each version before matching jobs.</p>
             </div>
             {!adding && (
-              <button
+              <Action
                 className="acct-secondary"
                 type="button"
                 disabled={busy}
                 onClick={() => setAdding(true)}
               >
                 <Plus size={14} /> Add version
-              </button>
+              </Action>
             )}
           </div>
           {resumes.length > 0 && (
@@ -383,39 +385,40 @@ export function Profile({ user, onUpdate, onClose, onSignOut = undefined }) {
                   <div className="acct-filename">
                     <strong>{resume.label}</strong>
                     <small>{resume.filename}</small>
+                    <small>{resume.experience_months == null ? 'Experience unclear · include work dates or total years' : 'Estimated experience · ' + tenure(resume.experience_months)}</small>
                   </div>
                   {deleting === resume.id ? (
                     <>
-                      <button className="acct-danger" disabled={busy} onClick={() => remove(resume.id)}>
+                      <Action className="acct-danger" disabled={busy} onClick={() => remove(resume.id)}>
                         Remove
-                      </button>
-                      <button
+                      </Action>
+                      <Action
                         className="acct-icon"
                         aria-label="Cancel removal"
                         disabled={busy}
                         onClick={() => setDeleting(null)}
                       >
                         <X size={15} />
-                      </button>
+                      </Action>
                     </>
                   ) : (
                     <>
-                      <button
+                      <Action
                         className="acct-icon"
                         aria-label={'Download ' + resume.label}
                         disabled={busy}
                         onClick={() => download(resume)}
                       >
                         <Download size={15} />
-                      </button>
-                      <button
+                      </Action>
+                      <Action
                         className="acct-icon"
                         aria-label={'Remove ' + resume.label}
                         disabled={busy}
                         onClick={() => setDeleting(resume.id)}
                       >
                         <Trash2 size={15} />
-                      </button>
+                      </Action>
                     </>
                   )}
                 </li>
@@ -423,68 +426,68 @@ export function Profile({ user, onUpdate, onClose, onSignOut = undefined }) {
             </ul>
           )}
           {adding && (
-            <form className="acct-form acct-resume-form" onSubmit={upload}>
-              <label>
+            <Form className="acct-form acct-resume-form" onSubmit={upload}>
+              <Field>
                 Version name
-                <input
+                <TextBox
                   placeholder="e.g. Backend engineering"
                   required
                   maxLength={100}
                   value={label}
                   onChange={(e) => setLabel(e.target.value)}
                 />
-              </label>
+              </Field>
               <div className="acct-switch" aria-label="Resume format">
-                <button type="button" aria-pressed={mode === 'file'} onClick={() => setMode('file')}>
+                <Action type="button" aria-pressed={mode === 'file'} onClick={() => setMode('file')}>
                   <Upload size={14} /> Upload PDF
-                </button>
-                <button type="button" aria-pressed={mode === 'text'} onClick={() => setMode('text')}>
+                </Action>
+                <Action type="button" aria-pressed={mode === 'text'} onClick={() => setMode('text')}>
                   <FileText size={14} /> Paste text
-                </button>
+                </Action>
               </div>
               {mode === 'file' ? (
-                <label>
+                <Field>
                   PDF file
-                  <input
+                  <UploadField
+                    name={file?.name}
                     ref={input}
-                    type="file"
                     accept=".pdf,application/pdf"
                     required
                     onChange={(e) => setFile(e.target.files?.[0] || null)}
                   />
-                </label>
+                </Field>
               ) : (
-                <label>
+                <Field>
                   Resume text
-                  <textarea rows={6} required value={text} onChange={(e) => setText(e.target.value)} />
-                </label>
+                  <TextArea rows={6} required value={text} onChange={(e) => setText(e.target.value)} />
+                </Field>
               )}
               <div className="acct-actions">
                 {resumes.length > 0 && (
-                  <button
+                  <Action
                     className="acct-secondary"
                     type="button"
                     disabled={busy}
                     onClick={() => setAdding(false)}
                   >
                     Cancel
-                  </button>
+                  </Action>
                 )}
-                <button className="acct-secondary" type="submit" disabled={busy}>
+                <Action className="acct-secondary" type="submit" disabled={busy}>
                   <Plus size={14} /> Save version
-                </button>
+                </Action>
               </div>
-            </form>
+            </Form>
           )}
           {setup && (
-            <button
+            <Action
               className="acct-primary acct-continue"
               type="button"
               disabled={busy || !resumes.length}
               onClick={() => changeStep(2)}
             >
               Continue <ArrowRight size={15} />
-            </button>
+            </Action>
           )}
         </section>
       )}
@@ -498,69 +501,65 @@ export function Profile({ user, onUpdate, onClose, onSignOut = undefined }) {
           <div className="acct-section-heading">
             <div>
               <h3>Job preferences</h3>
-              <p>Separate multiple roles, locations, or dealbreakers with commas.</p>
+              <p>Separate entries with commas. Include “internship” in a target role to see internships.</p>
             </div>
           </div>
-          <form className="acct-form" onSubmit={savePreferences}>
-            <label>
+          <Form className="acct-form" onSubmit={savePreferences}>
+            <Field>
               Target roles
-              <input
+              <TextBox
                 placeholder="Backend engineer, Platform engineer"
                 value={roles}
                 onChange={(e) => setRoles(e.target.value)}
               />
-            </label>
+            </Field>
             <div className="acct-grid">
-              <label>
+              <Field>
                 Locations
-                <input
+                <TextBox
                   placeholder="e.g. Bengaluru, London"
                   value={locations}
                   onChange={(e) => setLocations(e.target.value)}
                 />
-              </label>
-              <label>
+              </Field>
+              <Field>
                 Work arrangement
-                <select value={remote} onChange={(e) => setRemote(e.target.value)}>
-                  <option value="any">Any arrangement</option>
-                  <option value="remote">Remote</option>
-                  <option value="hybrid">Hybrid</option>
-                  <option value="onsite">On-site</option>
-                </select>
-              </label>
+                <Picker label="Work arrangement" value={remote} onPick={setRemote}
+                  options={[['any','Any arrangement'],['remote','Remote'],['hybrid','Hybrid'],['onsite','On-site']]} />
+              </Field>
             </div>
-            <label>
+            <Field>
               Dealbreakers
-              <textarea
+              <TextArea
                 placeholder="e.g. Night shifts, frequent travel"
                 rows={2}
                 value={dealbreakers}
                 onChange={(e) => setDealbreakers(e.target.value)}
               />
-            </label>
+            </Field>
             <div className="acct-actions">
               {setup && (
-                <button
+                <Action
                   className="acct-secondary"
                   type="button"
                   disabled={busy}
                   onClick={() => changeStep(1)}
                 >
                   <ArrowLeft size={14} /> Back
-                </button>
+                </Action>
               )}
-              <button className="acct-primary" type="submit" disabled={busy}>
+              <Action className="acct-primary" type="submit" disabled={busy}>
                 {busy && <LoaderCircle className="acct-spin" size={15} />}{' '}
                 {setup ? 'Start matching' : 'Save preferences'}
-              </button>
+              </Action>
             </div>
-          </form>
+          </Form>
         </section>
       )}
       {setup && onSignOut && (
-        <button className="acct-secondary" type="button" disabled={busy} onClick={() => void run(onSignOut)}>
+        <Action className="acct-secondary" type="button" disabled={busy} onClick={() => void run(onSignOut)}>
           Sign out
-        </button>
+        </Action>
       )}
       {error && (
         <div className="toast" role="alert">

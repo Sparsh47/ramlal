@@ -1,3 +1,4 @@
+import { Action, Field, Modal, TextBox } from './Controls'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowDownWideNarrow,
@@ -21,7 +22,7 @@ import { Auth, Profile } from './Account'
 import { Appearance } from './Appearance'
 import { Commands } from './Commands'
 import { Filters } from './Filters'
-import { clearFilters, experienceLevel, jobSource } from './jobFilters'
+import { clearFilters, hasFilters, jobSource, matchesDetails } from './jobFilters'
 import { Pipeline } from './Pipeline'
 import { Detail, JobRow } from './Jobs'
 import { api } from './api'
@@ -38,9 +39,10 @@ const pipelineStages = ['Saved', 'Applied', 'Interviewing', 'Offer', 'Rejected']
 function filterJobs(jobs, page, filters, settings, sort, now) {
   const query = filters.query.trim().toLowerCase()
   const result = jobs.filter((job) => {
+    if (page === 'Inbox' && !filters.status && job.recommended === false && job.status !== 'Dismissed') return false
     if (page === 'Saved' && job.status !== 'Saved') return false
     if (page === 'Pipeline' && !pipelineStages.includes(job.status)) return false
-    if (filters.experience.length && !filters.experience.includes(experienceLevel(job))) return false
+    if (!matchesDetails(job, filters)) return false
     if (filters.status && job.status !== filters.status) return false
     if (job.status === 'Dismissed' && !settings.dismissed && !filters.status) return false
     if ((filters.remote && !job.remote) || job.score < filters.minScore) return false
@@ -120,9 +122,7 @@ function Workspace({ user, setUser }) {
     const timer = setTimeout(() => setDismissal(null), 12000)
     return () => clearTimeout(timer)
   }, [dismissal])
-  const filtered = Object.entries(filters).some(
-    ([key, value]) => key !== 'query' && (Array.isArray(value) ? value.length : value),
-  )
+  const filtered = hasFilters(filters)
   const close = () => setModal('')
   const show = (name) => setModal(name === modal ? '' : name)
 
@@ -185,8 +185,7 @@ function Workspace({ user, setUser }) {
     else show('auth')
   }
   function agentApply() {
-    if (window.confirm('Submit applications for eligible saved jobs using your matching PDFs?'))
-      void start('agent')
+    show('submit')
   }
   function signOut() {
     api
@@ -224,7 +223,7 @@ function Workspace({ user, setUser }) {
   ]
   useEffect(() => {
     function handle(event) {
-      if ((user && !user.onboarded) || document.querySelector('dialog.pipeline-editor[open]')) return
+      if (event.defaultPrevented || (user && !user.onboarded) || document.querySelector('dialog.pipeline-editor[open]')) return
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
         event.preventDefault()
         if (!modal || modal === 'commands') show('commands')
@@ -240,7 +239,7 @@ function Workspace({ user, setUser }) {
       }
       if (
         modal ||
-        event.target.closest('input,textarea,select,[contenteditable]') ||
+        event.target.closest('input,textarea,.ui-picker,[contenteditable]') ||
         event.ctrlKey ||
         event.altKey ||
         event.metaKey
@@ -273,19 +272,19 @@ function Workspace({ user, setUser }) {
       style={{ color: 'var(--text)', ...accentStyle(settings.accent) }}
     >
       <header className="topbar">
-        <button className="wordmark" onClick={() => navigate('Inbox')}>
+        <Action className="wordmark" onClick={() => navigate('Inbox')}>
           <i aria-hidden="true">
             <b />
             <b />
             <b />
           </i>
           Ramlal
-        </button>
+        </Action>
         <nav>
           {pages.map((name, i) => {
             const Icon = icons[i]
             return (
-              <button
+              <Action
                 key={name}
                 onClick={() => navigate(name)}
                 aria-current={page === name ? 'page' : undefined}
@@ -297,57 +296,57 @@ function Workspace({ user, setUser }) {
                     {due}
                   </span>
                 )}
-              </button>
+              </Action>
             )
           })}
         </nav>
         <div className="tools">
-          <button className="cmd-trigger" onClick={() => show('commands')} aria-label="Command palette">
+          <Action className="cmd-trigger" onClick={() => show('commands')} aria-label="Command palette">
             <Command /> K
-          </button>
-          <button
+          </Action>
+          <Action
             className="icon-btn help"
             onClick={() => show('help')}
             title="Keyboard shortcuts (?)"
             aria-label="Keyboard shortcuts"
           >
             <Keyboard />
-          </button>
-          <button
+          </Action>
+          <Action
             className="icon-btn"
             onClick={() => show('appearance')}
             title="Appearance & layout"
             aria-label="Appearance & layout"
           >
             <Settings2 />
-          </button>
+          </Action>
           {user ? (
             <div className="popover-wrap">
-              <button className="avatar" onClick={() => show('account')} aria-label="Account">
+              <Action className="avatar" onClick={() => show('account')} aria-label="Account">
                 {user.name.slice(0, 1).toUpperCase()}
-              </button>
+              </Action>
               {modal === 'account' && (
                 <div className="menu">
                   <strong>{user.email}</strong>
-                  <button onClick={() => show('profile')}>
+                  <Action onClick={() => show('profile')}>
                     <UserRound />
                     Profile & preferences
-                  </button>
-                  <button onClick={() => show('appearance')}>
+                  </Action>
+                  <Action onClick={() => show('appearance')}>
                     <Palette />
                     Appearance & layout
-                  </button>
-                  <button onClick={signOut}>
+                  </Action>
+                  <Action onClick={signOut}>
                     <LogOut />
                     Sign out
-                  </button>
+                  </Action>
                 </div>
               )}
             </div>
           ) : (
-            <button className="login" onClick={() => show('auth')}>
+            <Action className="login" onClick={() => show('auth')}>
               <UserRound /> Sign in
-            </button>
+            </Action>
           )}
         </div>
       </header>
@@ -390,18 +389,18 @@ function Workspace({ user, setUser }) {
           <section className="feed">
             <header className="feed-head">
               <div className="row">
-                <h2>{page === 'Inbox' ? 'Job inbox' : page}</h2>
+                <h2>{page === 'Inbox' ? (user ? 'Job inbox' : 'Demo inbox') : page}</h2>
                 <span className="count">{visible.length}</span>
                 <div className="popover-wrap sort">
-                  <button onClick={() => show('sort')}>
+                  <Action onClick={() => show('sort')}>
                     <ArrowDownWideNarrow size={15} />
                     {sorts[sort]}
                     <ChevronDown size={13} />
-                  </button>
+                  </Action>
                   {modal === 'sort' && (
                     <div className="menu">
                       {Object.entries(sorts).map(([id, name]) => (
-                        <button
+                        <Action
                           key={id}
                           onClick={() => {
                             setSort(id)
@@ -410,16 +409,16 @@ function Workspace({ user, setUser }) {
                         >
                           {name}
                           {sort === id && <Check />}
-                        </button>
+                        </Action>
                       ))}
                     </div>
                   )}
                 </div>
               </div>
               <div className="row">
-                <label className="search">
+                <Field className="search">
                   <Search size={16} />
-                  <input
+                  <TextBox
                     placeholder="Search jobs, companies…"
                     aria-label="Search jobs"
                     ref={search}
@@ -427,35 +426,35 @@ function Workspace({ user, setUser }) {
                     onChange={(e) => setFilters({ ...filters, query: e.target.value })}
                   />
                   {filters.query ? (
-                    <button aria-label="Clear search" onClick={() => setFilters({ ...filters, query: '' })}>
+                    <Action aria-label="Clear search" onClick={() => setFilters({ ...filters, query: '' })}>
                       <X size={15} />
-                    </button>
+                    </Action>
                   ) : (
                     <kbd>/</kbd>
                   )}
-                </label>
+                </Field>
                 <div className="popover-wrap">
-                  <button
+                  <Action
                     className="filter-open"
                     aria-pressed={Boolean(filtered)}
                     onClick={() => show('filters')}
                   >
                     <SlidersHorizontal size={15} />
                     Filters
-                  </button>
+                  </Action>
                   {modal === 'filters' && (
-                    <Filters {...{ filters, setFilters, settings, change, notify }} onClose={close} />
+                    <Filters {...{ jobs, filters, setFilters, settings, change, notify }} onClose={close} />
                   )}
                 </div>
               </div>
               {filtered && (
-                <button className="clear" onClick={() => setFilters(clearFilters)}>
+                <Action className="clear" onClick={() => setFilters(clearFilters)}>
                   Clear filters <X size={14} />
-                </button>
+                </Action>
               )}
             </header>
             {incoming.length > 0 && (
-              <button
+              <Action
                 className="fresh-jobs"
                 onClick={() => {
                   reveal()
@@ -463,7 +462,7 @@ function Workspace({ user, setUser }) {
                 }}
               >
                 {incoming.length} new {incoming.length === 1 ? 'job' : 'jobs'} · Load matches
-              </button>
+              </Action>
             )}
             <div className="jobs" ref={list}>
               {visible.map((item) => (
@@ -480,13 +479,13 @@ function Workspace({ user, setUser }) {
               ))}
               {!job && (
                 <div className="empty">
-                  {busy ? 'Loading jobs…' : 'No jobs in this view'}
+                  {busy ? 'Loading jobs…' : page === 'Inbox' && !filtered && !filters.query ? 'No matches yet. Check your résumé and target roles.' : 'No jobs in this view'}
                   {filtered || filters.query ? (
-                    <button onClick={() => setFilters(clearFilters)}>Clear filters</button>
+                    <Action onClick={() => setFilters(clearFilters)}>Clear filters</Action>
                   ) : (
-                    <button onClick={() => (page === 'Inbox' ? refresh() : navigate('Inbox'))}>
+                    <Action onClick={() => (page === 'Inbox' ? refresh() : navigate('Inbox'))}>
                       {page === 'Inbox' ? 'Sync jobs' : 'Go to inbox'}
-                    </button>
+                    </Action>
                   )}
                 </div>
               )}
@@ -509,24 +508,38 @@ function Workspace({ user, setUser }) {
       )}
       <footer className="foot">
         {user ? (
-          <button onClick={refresh} disabled={busy}>
+          <Action onClick={refresh} disabled={busy}>
             <RefreshCw size={14} className={busy ? 'spin' : ''} />
             {reconnecting ? 'Reconnecting…' : progress?.message || (busy ? 'Syncing…' : 'Sync jobs')}
-          </button>
+          </Action>
         ) : (
-          <button onClick={() => show('auth')}>
+          <Action onClick={() => show('auth')}>
             <span className="demo-dot" />
             Demo workspace · Sign in for live jobs
-          </button>
+          </Action>
         )}
         <div className="key-hints">
           <kbd>J</kbd>
           <kbd>K</kbd> Navigate <kbd>S</kbd> Save <kbd>X</kbd> Dismiss <kbd>A</kbd> Apply
-          <button onClick={() => show('help')}>
+          <Action onClick={() => show('help')}>
             <kbd>?</kbd> Shortcuts
-          </button>
+          </Action>
         </div>
       </footer>
+      {modal === 'submit' && (
+        <Modal className="commands" aria-labelledby="confirm-title" close={close}>
+          <div className="confirm-applications">
+            <h2 id="confirm-title">Submit saved applications?</h2>
+            <p>The agent will send your matching résumé PDFs to employers for eligible saved jobs.</p>
+            <div className="job-actions">
+              <Action autoFocus onClick={close}>Cancel</Action>
+              <Action className="primary" disabled={busy} onClick={() => { close(); void start('agent') }}>
+                Submit applications
+              </Action>
+            </div>
+          </div>
+        </Modal>
+      )}
       {modal === 'auth' && <Auth onSuccess={setUser} onClose={close} />}
       {user && (modal === 'profile' || !user.onboarded) && (
         <Profile
@@ -544,21 +557,21 @@ function Workspace({ user, setUser }) {
         <aside className="dismissal" aria-label="Dismissal feedback">
           <div>
             <strong>Job dismissed</strong>
-            <button
+            <Action
               onClick={() => {
                 editJob(dismissed, { status: dismissal.status })
                 setDismissal(null)
               }}
             >
               Undo
-            </button>
-            <button aria-label="Skip feedback" onClick={() => setDismissal(null)}>
+            </Action>
+            <Action aria-label="Skip feedback" onClick={() => setDismissal(null)}>
               <X size={15} />
-            </button>
+            </Action>
           </div>
           <p>Why wasn’t it a fit?</p>
           {['Wrong stack', 'Too senior', 'Low pay', 'Not interested in company'].map((feedback) => (
-            <button
+            <Action
               key={feedback}
               onClick={() => {
                 editJob(dismissed, { feedback })
@@ -567,16 +580,16 @@ function Workspace({ user, setUser }) {
               }}
             >
               {feedback}
-            </button>
+            </Action>
           ))}
         </aside>
       )}
       {toast && (
         <div className="toast" role="status">
           {toast}
-          <button onClick={() => setToast('')} aria-label="Close message">
+          <Action onClick={() => setToast('')} aria-label="Close message">
             <X size={14} />
-          </button>
+          </Action>
         </div>
       )}
     </div>

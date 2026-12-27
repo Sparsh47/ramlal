@@ -3,14 +3,14 @@
   top: calc(100% + 8px);
   right: 0;
   z-index: 90;
-  width: 326px;
+  width: 360px;
   max-width: calc(100vw - 24px);
   max-height: min(72dvh, 660px, 100dvh - 208px);
   overflow: auto;
   overscroll-behavior: contain;
   scroll-padding-bottom: 74px;
   display: grid;
-  gap: 14px;
+  gap: 11px;
   padding: 16px;
   border: 1px solid var(--line);
   border-radius: 14px;
@@ -49,8 +49,7 @@
   opacity: .55;
 }
 .job-filters button:focus-visible,
-.job-filters input:focus-visible,
-.job-filters select:focus-visible {
+.job-filters input:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
 }
@@ -58,7 +57,7 @@
 .job-filters-header strong { font-size: 15px; margin-right: auto; }
 .job-filters label { display: grid; gap: 6px; min-width: 0; }
 .job-filters .job-filter-row { display: flex; justify-content: space-between; }
-.job-filters input, .job-filters select {
+.job-filters input {
   height: 34px;
   width: 100%;
   min-width: 0;
@@ -76,9 +75,6 @@
 .job-filter-location span { position: relative; }
 .job-filter-location svg { position: absolute; top: 9px; left: 9px; color: var(--muted); }
 .job-filter-location input { padding-left: 30px; }
-.job-filters select { width: 150px; }
-.job-filters input[type="checkbox"] { width: 16px; height: 16px; cursor: pointer; }
-.job-filters input[type="range"] { height: 18px; padding: 0; border: 0; cursor: pointer; }
 .job-filter-row output { color: var(--muted); font-variant-numeric: tabular-nums; }
 .job-filter-periods, .job-filter-dates {
   display: grid;
@@ -86,17 +82,9 @@
   margin-top: 7px;
   grid-template-columns: 1.7fr 1fr 1fr 1fr 1fr;
 }
-.job-filter-experience {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 5px;
-  margin: 6px 0;
-}
 .job-filters small { color: var(--muted); font-weight: 400; font-size: 12px; }
-.job-filters .job-filter-any { padding: 2px 0; }
-.job-filter-any[aria-pressed="false"] { color: var(--accent); }
-.job-filter-experience button, .job-filter-periods button, .job-filter-presets button { border: 1px solid var(--line); }
-.job-filter-experience button[aria-pressed="true"], .job-filter-periods button[aria-pressed="true"] {
+.board-options button, .job-filter-periods button, .job-filter-presets button { border: 1px solid var(--line); }
+.board-options button[aria-pressed="true"], .job-filter-periods button[aria-pressed="true"] {
   color: var(--text);
   background: color-mix(in srgb, var(--accent) 12%, var(--panel));
   border-color: var(--accent);
@@ -118,7 +106,6 @@
   color: var(--text);
 }
 .job-filter-dates { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
-.job-filter-dates input { padding: 0 5px; font-size: 12px; }
 .job-filter-error { margin-top: 6px; color: var(--text); font-size: 12px; }
 .job-filter-actions {
   position: sticky;
@@ -145,11 +132,27 @@
     max-width: 440px;
   }
   .job-filters button { min-height: 36px; }
-  .job-filters input:not([type]), .job-filters select { font-size: 16px; }
+  .job-filters input:not([type]) { font-size: 16px; }
 }
 @media (max-height: 780px) {
   .job-filters { gap: 8px; }
-  .job-filters .job-filter-any { min-height: 24px; }
-  .job-filter-experience { margin: 3px 0; }
   .job-filter-actions { padding-top: 8px; padding-bottom: 12px; }
 }
+
+.job-filters .board-expand { width:100%; justify-content:space-between; padding:8px 0; font-size:13px; color:var(--text); }
+.board-expand span { margin-left:auto; font-weight:400; color:var(--muted); }
+.board-expand[aria-expanded=true] svg { transform:rotate(180deg); }
+.board-options { display:flex; flex-wrap:wrap; gap:5px; padding:5px 0; }
+.board-options .ui-action { padding:6px 9px; }
+.job-filters .job-filter-row .ui-picker { width:155px; }
+.job-filters .ui-trigger { justify-content:space-between; border:1px solid var(--line); padding:7px 10px; font-size:13px; color:var(--text); }
+.job-filters .ui-option { justify-content:space-between; }
+.job-filters .salary-options { display:grid; grid-template-columns:85px minmax(0,1fr) 87px; gap:6px; }
+.salary-options small { grid-column:1/-1; }
+.job-filters button.ui-switch { min-height:0; }
+.score-stepper { display:flex; align-items:center; justify-content:space-between; border:1px solid var(--line); border-radius:8px; width:155px; }
+.job-filters .score-stepper button { padding:8px 10px; }
+.job-filters-header { position:sticky; top:-16px; margin:-16px -16px 0; padding:10px 14px; border-bottom:1px solid var(--line); z-index:2; background:var(--panel); }
+.job-filter-actions { z-index:1; }
+.job-filters { scroll-padding-top:55px; }
+.job-filters .ui-calendar button { min-height:0; padding:3px; }

@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react'
+import { Action, Modal, TextBox } from './Controls'
+import { useState } from 'react'
 import { Search, X } from 'lucide-react'
 
 const shortcuts = [
@@ -13,15 +14,9 @@ const shortcuts = [
 ]
 
 export function Commands({ help, commands, close }) {
-  const dialog = useRef(null)
   const [query, setQuery] = useState('')
   const [index, setIndex] = useState(0)
   const options = commands.filter(([name]) => name.toLowerCase().includes(query.toLowerCase()))
-  useEffect(() => {
-    const node = dialog.current
-    node.showModal()
-    return () => node.close()
-  }, [])
   function run(item) {
     if (item) {
       close()
@@ -34,21 +29,13 @@ export function Commands({ help, commands, close }) {
       event.preventDefault()
       const next = (index + (event.key === 'ArrowDown' ? 1 : -1) + options.length) % options.length
       setIndex(next)
-      dialog.current.querySelectorAll('.cmd-item')[next]?.scrollIntoView({ block: 'nearest' })
+      event.currentTarget.querySelectorAll('.cmd-item')[next]?.scrollIntoView({ block: 'nearest' })
     }
     if (event.key === 'Enter' && event.target.tagName === 'INPUT') run(options[index])
   }
   return (
-    <dialog
-      className="commands"
-      ref={dialog}
-      aria-label={help ? 'Keyboard shortcuts' : 'Command palette'}
-      onKeyDown={onKey}
-      onCancel={close}
-      onClick={(e) => {
-        if (e.target === e.currentTarget) close()
-      }}
-    >
+    <Modal className="commands" aria-label={help ? 'Keyboard shortcuts' : 'Command palette'}
+      onKeyDown={onKey} close={close}>
       <div>
         <header>
           {help ? (
@@ -56,7 +43,7 @@ export function Commands({ help, commands, close }) {
           ) : (
             <>
               <Search size={19} />
-              <input
+              <TextBox
                 autoFocus
                 aria-label="Find a command"
                 placeholder="Find an action or switch themes…"
@@ -68,9 +55,9 @@ export function Commands({ help, commands, close }) {
               />
             </>
           )}
-          <button onClick={close} className="icon-btn" aria-label="Close">
+          <Action onClick={close} className="icon-btn" aria-label="Close">
             <X />
-          </button>
+          </Action>
         </header>
         <section>
           {help ? (
@@ -84,7 +71,7 @@ export function Commands({ help, commands, close }) {
             ))
           ) : options.length ? (
             options.map(([name, action, key], i) => (
-              <button
+              <Action
                 className="cmd-item"
                 key={name}
                 aria-pressed={index === i}
@@ -92,13 +79,13 @@ export function Commands({ help, commands, close }) {
               >
                 {name}
                 {key && <kbd>{key}</kbd>}
-              </button>
+              </Action>
             ))
           ) : (
             <p>No matching commands</p>
           )}
         </section>
       </div>
-    </dialog>
+    </Modal>
   )
 }

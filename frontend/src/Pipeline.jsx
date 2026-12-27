@@ -1,5 +1,7 @@
+import { Action, Modal, DateField, Field, Form, Picker, TextArea, TextBox } from './Controls'
+import { jobSource } from './jobFilters'
 import { useEffect, useRef, useState } from 'react'
-import { Bell, Bot, CalendarDays, ChevronDown, Columns3, FilePenLine, List, Search, X } from 'lucide-react'
+import { Bell, Bot, CalendarDays, Columns3, FilePenLine, List, Search, X } from 'lucide-react'
 import { Company } from './Jobs'
 import './pipeline.css'
 
@@ -32,38 +34,30 @@ function isDue(job, today) {
 
 function StageSelect({ job, onEdit }) {
   return (
-    <label className="pipeline-stage-select" data-stage={job.status}>
+    <span className="pipeline-stage-select" data-stage={job.status}>
       <i aria-hidden="true" />
-      <span>{job.status}</span>
-      <ChevronDown size={12} />
-      <select
-        value={job.status}
-        aria-label={'Stage for ' + job.title}
-        onChange={(e) => onEdit(job, { status: e.target.value })}
-      >
-        {stages.map((stage) => (
-          <option key={stage}>{stage}</option>
-        ))}
-      </select>
-    </label>
+      <Picker value={job.status} label={'Stage for ' + job.title} options={stages}
+        onPick={status => onEdit(job, { status })} />
+    </span>
   )
 }
 
 function JobLink({ job, onSelect }) {
   return (
-    <button type="button" className="pipeline-job" onClick={() => onSelect(job)}>
+    <Action type="button" className="pipeline-job" onClick={() => onSelect(job)}>
       <Company company={job.company} />
       <span>
         <small>{job.company}</small>
         <strong>{job.title}</strong>
+        <small>{jobSource(job)}</small>
       </span>
-    </button>
+    </Action>
   )
 }
 
 function EditButton({ job, edit }) {
   return (
-    <button
+    <Action
       className="pipeline-icon"
       type="button"
       onClick={() => edit(job.id)}
@@ -71,22 +65,16 @@ function EditButton({ job, edit }) {
       aria-label={'Edit tracking for ' + job.title}
     >
       <FilePenLine size={15} />
-    </button>
+    </Action>
   )
 }
 
 function TrackingEditor({ job, onEdit, close }) {
-  const dialog = useRef(null)
   const [note, setNote] = useState(job.notes || '')
   const [follow, setFollow] = useState(dateInput(job.follow_up))
   const [applied, setApplied] = useState(dateInput(job.applied_at))
   // Only write fields changed in this editor so that unrelated updates survive.
   const initial = useRef({ note, follow, applied })
-  useEffect(() => {
-    const el = dialog.current
-    el.showModal()
-    return () => el.close()
-  }, [])
   function submit(event) {
     event.preventDefault()
     const before = initial.current
@@ -99,53 +87,45 @@ function TrackingEditor({ job, onEdit, close }) {
     close()
   }
   return (
-    <dialog
-      className="pipeline-editor"
-      ref={dialog}
-      aria-labelledby="tracker-title"
-      onCancel={(event) => {
-        event.preventDefault()
-        close()
-      }}
-    >
-      <form onSubmit={submit}>
+    <Modal className="pipeline-editor" aria-labelledby="tracker-title" close={close} backdrop={false}>
+      <Form onSubmit={submit}>
         <header>
           <h2 id="tracker-title">Tracking details</h2>
-          <button type="button" className="pipeline-icon" aria-label="Close tracking details" onClick={close}>
+          <Action type="button" className="pipeline-icon" aria-label="Close tracking details" onClick={close}>
             <X size={17} />
-          </button>
+          </Action>
         </header>
         <p>
           {job.title} · {job.company}
         </p>
-        <label>
+        <Field>
           Private notes
-          <textarea
+          <TextArea
             autoFocus
             rows={5}
             maxLength={20000}
             value={note}
             onChange={(e) => setNote(e.target.value)}
           />
-        </label>
+        </Field>
         <div className="pipeline-date-fields">
-          <label>
+          <Field>
             Applied date
-            <input type="date" value={applied} onChange={(e) => setApplied(e.target.value)} />
-          </label>
-          <label>
+            <DateField label="Applied on" value={applied} onPick={setApplied} />
+          </Field>
+          <Field>
             Follow-up date
-            <input type="date" value={follow} onChange={(e) => setFollow(e.target.value)} />
-          </label>
+            <DateField label="Follow-up date" value={follow} onPick={setFollow} />
+          </Field>
         </div>
         <footer>
-          <button type="button" onClick={close}>
+          <Action type="button" onClick={close}>
             Cancel
-          </button>
-          <button type="submit">Save changes</button>
+          </Action>
+          <Action type="submit">Save changes</Action>
         </footer>
-      </form>
-    </dialog>
+      </Form>
+    </Modal>
   )
 }
 
@@ -179,7 +159,7 @@ export function Pipeline({ jobs, onSelect, onEdit, agentApply, signedIn }) {
   const visible = jobs.filter(
     (job) =>
       (!dueOnly || isDue(job, today)) &&
-      [job.title, job.company, job.notes, job.status].some((value) => value?.toLowerCase().includes(needle)),
+      [job.title, job.company, jobSource(job), job.notes, job.status].some((value) => value?.toLowerCase().includes(needle)),
   )
   const activeJob = jobs.find((job) => job.id === editing)
 
@@ -202,16 +182,16 @@ export function Pipeline({ jobs, onSelect, onEdit, agentApply, signedIn }) {
         </div>
         <div className="pipeline-mode" role="group" aria-label="Pipeline view">
           {['Board', 'Table'].map((mode) => (
-            <button type="button" key={mode} aria-pressed={view === mode} onClick={() => setView(mode)}>
+            <Action type="button" key={mode} aria-pressed={view === mode} onClick={() => setView(mode)}>
               {mode === 'Board' ? <Columns3 size={15} /> : <List size={15} />} {mode}
-            </button>
+            </Action>
           ))}
         </div>
       </header>
       <div className="pipeline-tools">
-        <label className="pipeline-find">
+        <Field className="pipeline-find">
           <Search size={15} />
-          <input
+          <TextBox
             className="pipeline-search"
             aria-label="Search pipeline"
             placeholder="Search pipeline…"
@@ -219,19 +199,19 @@ export function Pipeline({ jobs, onSelect, onEdit, agentApply, signedIn }) {
             value={query}
             onChange={(e) => setQuery(e.target.value)}
           />
-        </label>
-        <button
+        </Field>
+        <Action
           type="button"
           className="pipeline-due-filter"
           aria-pressed={dueOnly}
           onClick={() => setDueOnly(!dueOnly)}
         >
           <Bell size={14} /> Due follow-ups <span>{dueCount}</span>
-        </button>
+        </Action>
         {signedIn && agentApply && jobs.some((j) => j.status === 'Saved') && (
-          <button type="button" className="pipeline-agent" onClick={agentApply}>
+          <Action type="button" className="pipeline-agent" onClick={agentApply}>
             <Bot size={15} /> Apply to saved roles
-          </button>
+          </Action>
         )}
       </div>
       {view === 'Board' ? (

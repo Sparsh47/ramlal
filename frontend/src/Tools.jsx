@@ -1,3 +1,4 @@
+import { Action, DateField, Field, TextArea } from './Controls'
 import { useEffect, useRef, useState } from 'react'
 import { Bell, Copy, FileText, LoaderCircle, Sparkles } from 'lucide-react'
 import { api } from './api'
@@ -64,9 +65,9 @@ function CopyDraft({ text, label, notify }) {
     }
   }
   return (
-    <button className="draft-copy" aria-label={'Copy ' + label.toLowerCase()} onClick={copy}>
+    <Action className="draft-copy" aria-label={'Copy ' + label.toLowerCase()} onClick={copy}>
       <Copy size={14} /> Copy
-    </button>
+    </Action>
   )
 }
 
@@ -118,10 +119,10 @@ export function Tailor({ job, notify, signedIn }) {
             Get résumé bullet suggestions and a short introduction for {job.company} based on{' '}
             {signedIn ? 'your matched' : 'the sample'} résumé.
           </p>
-          <button className="generate-draft" disabled={loading} onClick={generate}>
+          <Action className="generate-draft" disabled={loading} onClick={generate}>
             {loading && <LoaderCircle className="spin" size={15} />}
             {loading ? 'Preparing drafts…' : 'Generate drafts'}
-          </button>
+          </Action>
           {error && <p role="alert">{error}</p>}
         </>
       )}
@@ -171,9 +172,9 @@ export function Notes({ job, patch }) {
   }
   return (
     <section className="job-tools">
-      <label className="note-field">
+      <Field className="note-field">
         <span>Private notes</span>
-        <textarea
+        <TextArea
           value={draft ?? job.notes ?? ''}
           rows={6}
           maxLength={20000}
@@ -187,24 +188,18 @@ export function Notes({ job, patch }) {
             }
           }}
         />
-      </label>
+      </Field>
       <div className="tracking-dates">
-        <label>
+        <Field>
           Applied on
-          <input
-            type="date"
-            value={job.applied_at?.slice(0, 10) || ''}
-            onChange={(event) => patch({ applied_at: event.target.value || null })}
-          />
-        </label>
-        <label>
+          <DateField label="Applied on" value={job.applied_at?.slice(0,10) || ''}
+            onPick={date => patch({ applied_at: date || null })} />
+        </Field>
+        <Field>
           Follow-up date
-          <input
-            type="date"
-            value={job.follow_up || ''}
-            onChange={(event) => patch({ follow_up: event.target.value || null })}
-          />
-        </label>
+          <DateField label="Follow-up date" value={job.follow_up || ''}
+            onPick={date => patch({ follow_up: date || null })} />
+        </Field>
       </div>
       {job.follow_up && (
         <p className="note-reminder" role="status">

@@ -44,20 +44,30 @@ On Vercel, use `frontend` as the project root and set `VITE_API_URL` to the HTTP
 
 **Apply now** opens a listing and records the stage. Complete the application on the employer’s site. **Pipeline** supports board and table layouts, stage edits, private notes, application dates and in-app follow-up reminders. **Appearance & layout** controls themes, custom accent, density, modules, sorting and preset removal. Use **Filters** to save a preset.
 
-Inside **Filters → Experience**, select one or more levels. A job matches any selected level. The filter uses the lower end of the first recognized experience range and otherwise estimates the level from the title. Internships have their own option. Include **Not specified** to see jobs with limited information. **Any level** clears just this section. Experience choices are saved with presets and do not affect scores. Search for `Ashby` or `Wellfound` in the inbox to find those listings.
+### How jobs reach your inbox
 
-Each score uses the best of the account’s résumé versions. The local scorer weighs recognized skills, role and description overlap and stated preferences. It caps matches with explicit dealbreakers. Dismissal reasons adjust subsequent scoring for that account. Restoring a job removes its signal. Feedback about pay uses comparable ranges. Gaps describe missing résumé evidence. Tailoring ranks existing résumé lines against the role and rewrites them conservatively. Sparse résumés may yield fewer than two suggestions. Flags for age, reposts, experience, citizenship and time zones are cues for review.
+Each sync estimates total work experience separately for each résumé. **Profile & preferences** shows each estimate. Use work dates such as `Jan 2022 – Dec 2023` or `Jan 2024 – Present` under a work experience heading. Overlapping jobs count once. A stated total can cover work omitted from a short résumé. Text extraction and date parsing are approximate. Check the estimate after uploading.
+
+Public jobs are fetched into a shared catalog without sending personal information to the boards. The server screens matches locally before adding recommendations. It checks target roles, work arrangement, on-site location, dealbreakers and résumé evidence. To see internships when you specify roles, include a target such as `Software engineering internship`. The first recognized required experience minimum or range takes priority. The parser skips common preferred or optional wording. When years are missing, it estimates from seniority and early-career feed labels. Junior, graduate and intern roles default to 0–2 years, mid-level to 2+ years, senior to 4+ years and staff or principal to 7+ years. These assumptions may differ from employer expectations.
+
+When the résumé has no readable dates or stated experience, jobs with a positive minimum are withheld. Roles without a recognized minimum can appear if there is relevant evidence. The best eligible résumé supplies the score. **Match analysis** shows both the estimate and available job requirements. A profile update triggers a new check. Saved jobs and applications stay in **Saved** and **Pipeline** even if they no longer qualify. The submission agent skips jobs outside the current recommendations.
+
+**Filters** supports multiple boards, visa sponsorship, salary, job type, freshness, location, work mode, status, score and dates. Each card shows the application board and discovery source where available. For example, an **Ashby via Simplify** listing matches either selection. Sponsorship uses explicit wording and has a separate **Not stated** choice. Always confirm the policy with the employer. A salary minimum compares the upper end of the advertised range in the selected currency and pay period. It does not convert currencies. Filters can be saved as presets. Older presets retain their supported choices and drop the retired manual experience filter.
+
+The local scorer weighs recognized skills, role and description overlap and stated preferences. Dismissal reasons adjust subsequent scoring for that account. Restoring a job removes its signal. Feedback about pay uses comparable ranges. Gaps describe missing résumé evidence. Tailoring ranks existing résumé lines against the role and rewrites them conservatively. Sparse résumés may yield fewer than two suggestions. Flags for age, reposts, experience, citizenship and time zones are cues for review.
 
 ## Sync and integrations
 
-FastAPI runs the durable queue and checks for daily work once a minute. Set `RAMLAL_SYNC_INTERVAL_HOURS` to 1–8760 hours, default 24, or 0 to disable scheduling. Use **Sync jobs** to refresh the catalog and score the current account. Run `.venv/bin/python main.py --sync` to force a shared fetch and score all onboarded accounts from the CLI. Normal sync reuses each source for an hour. Feed workers use independent leases, bounded retries, provider cooldowns and a 24-second fetch deadline across six workers. Previously ingested listings survive a failed fetch. Server-sent events deliver per-account progress. The inbox holds new results for an explicit click.
+FastAPI runs the durable queue and checks for daily work once a minute. Set `RAMLAL_SYNC_INTERVAL_HOURS` to 1–8760 hours, default 24, or 0 to disable scheduling. Use **Sync jobs** to refresh the catalog and score the current account. Run `.venv/bin/python main.py --sync` to force a shared fetch and score all onboarded accounts from the CLI. Normal sync reuses each source for an hour. Remotive is limited to one request every six hours, including forced syncs. Feed workers use independent leases, bounded retries, provider cooldowns and a 24-second fetch deadline across six workers. Previously ingested listings survive a failed fetch. Server-sent events deliver per-account progress. The inbox holds new results for an explicit click.
 
 | Integration | Choice and fallback |
 | --- | --- |
-| Arbeitnow, GitLab Greenhouse, Simplify | Direct public JSON avoids browser rendering and API keys. Allow `www.arbeitnow.com`, `boards-api.greenhouse.io` and `raw.githubusercontent.com`. Each feed can succeed independently. Simplify contributes up to 100 recent active new-grad listings and up to 40 additional Ashby links from the same download. The inbox labels these links **Ashby via Simplify** until a direct board provides details. |
+| Arbeitnow, GitLab Greenhouse, Simplify | Direct public JSON avoids browser rendering and API keys. Allow `www.arbeitnow.com`, `boards-api.greenhouse.io` and `raw.githubusercontent.com`. Each feed can succeed independently. The Simplify new-grad and internship archives each contribute up to 100 recent active listings and 40 additional Ashby links from the same download. The inbox labels these links **Ashby via Simplify** until a direct board provides details. |
+| Remotive and Jobicy | The free public remote job feeds at `remotive.com` and `jobicy.com` supply up to 50 listings each. Cards attribute the source and link to its listing. |
 | Ashby, Greenhouse, Lever | Public posting APIs provide full descriptions in a single board request. Allow `api.ashbyhq.com`, `boards-api.greenhouse.io` and `api.lever.co`. |
 | Workday, SmartRecruiters | Use the employer portal’s public listing search and the public postings API at `api.smartrecruiters.com`. Allow the configured Workday hosts, initially `nvidia.wd5.myworkdayjobs.com` and `adobe.wd5.myworkdayjobs.com`. Coverage depends on each portal. These summaries can lack full descriptions, so matching uses available fields. |
 | Wellfound role page | The shared sync checks the public role page on `wellfound.com` after checking robots.txt. It reads structured job data and public job cards without signing in. It skips the page if access is restricted. |
+| LinkedIn and X hiring posts | Optional SearXNG search checks public, indexed posts. Only hiring posts with a recognizable role and a direct individual application link to Ashby, Greenhouse, Lever, LinkedIn or Wellfound are eligible. Profiles, messages, shortened links and posts without a usable application link are skipped. No social account login or paid API is used. |
 | LinkedIn and Wellfound search | Optional self-hosted SearXNG JSON search returns indexed job links and snippets. Only links to individual listings on the selected site are accepted. No account login, browser, résumé or user preference is sent to search. |
 | PostgreSQL, PyMuPDF, scoring and tailoring | Local queries and computation keep private data off third-party servers during normal use. |
 | Lever and Greenhouse job detail | The original discovery CLI prefers native structured descriptions from `api.lever.co` and `boards-api.greenhouse.io`. It keeps the search snippet if content is unavailable. |
@@ -73,7 +83,7 @@ After deployment, previously imported matches from excluded sources disappear fr
 
 ### Configure shared discovery
 
-The default sync keeps Arbeitnow, GitLab and Simplify and checks these additional employer boards. It takes up to 40 listings per added board, sorted by publication date when available. Workday uses the first page of 20. These are selected employers, not an index of every company using each platform.
+The default sync checks the public feeds above and these employer boards. It takes up to 40 listings per added board, sorted by publication date when available. Workday uses the first page of 20. These are selected employers, not an index of every company using each platform.
 
 | Provider | Default employer identifiers |
 | --- | --- |
@@ -91,7 +101,7 @@ heroku config:set RAMLAL_BOARDS='{"Ashby":{"linear":"Linear","ramp":"Ramp","hand
 
 Wellfound defaults to `https://wellfound.com/role/software-engineer`. Set `RAMLAL_WELLFOUND_ROLE` to the role slug from a public Wellfound role URL to change the shared search. The page may require JavaScript or restrict access. Availability depends on the public content returned to the server.
 
-To supplement Wellfound with indexed results and include LinkedIn, set `RAMLAL_SEARXNG_URL` to the base URL of a trusted [SearXNG](https://docs.searxng.org/) instance reachable from the backend. Enable `json` under `search.formats` and use search engines that permit your use. Set `RAMLAL_SEARCH_QUERY` to a public phrase, default `software engineer`. Each refresh issues one site-restricted search per site. Coverage depends on indexed results. Leave the URL blank to skip indexed search. The public Wellfound check runs independently. Existing TinyFish credentials are used only by the original CLI.
+To supplement Wellfound with indexed results and include indexed LinkedIn and X results, set `RAMLAL_SEARXNG_URL` to the base URL of a trusted [SearXNG](https://docs.searxng.org/) instance reachable from the backend. Enable `json` under `search.formats` and use search engines that permit your use. Set `RAMLAL_SEARCH_QUERY` to a public phrase, default `software engineer`. Each refresh issues four restricted searches covering LinkedIn jobs, Wellfound jobs, LinkedIn posts and X posts. Coverage depends on indexed results. Leave the URL blank to skip indexed search. The public Wellfound check runs independently. Existing TinyFish credentials are used only by the original CLI.
 
 For Heroku Scheduler, first verify the new backend release and run `heroku run "python main.py --sync"` once. Check the per-board counts in the output. If using an external scheduler instead of the web process, schedule `python main.py --sync` and set `RAMLAL_SYNC_INTERVAL_HOURS=0`. The original `python main.py` command still writes to the separate legacy tables. A sleeping web dyno cannot run the built-in timer.
 
@@ -125,7 +135,7 @@ Use a local test database. The workspace tests use disposable accounts and listi
 
 ```sh
 .venv/bin/python -m lib.migrate up
-.venv/bin/python -m unittest -v test_boards test_workspace test_matching test_tailoring
+.venv/bin/python -m unittest -v test_boards test_workspace test_matching test_experience test_tailoring
 .venv/bin/python test_agent_db.py
 .venv/bin/python -m pip install ruff mypy
 .venv/bin/ruff check --target-version py310 .

@@ -1,34 +1,66 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { experienceLevel, jobSource } from '../src/jobFilters.js'
+import { clearFilters, hasFilters, jobFacts, jobSource, matchesDetails, normalizeFilters, tenure } from '../src/jobFilters.js'
 
-test('minimum required years take precedence over seniority labels', () => {
-  for (const [snippet, level] of [
-    ['0–2 years of relevant experience', 'entry'],
-    ['2+ years of experience', 'entry'],
-    ['3 to 5 yrs experience', 'mid'],
-    ['Experience: 5–7 years', 'mid'],
-    ['6+ years of professional software engineering experience', 'senior'],
-    ['At least 9 years developing websites', 'senior'],
-    ['10+ YOE', 'lead'],
-    ['12 years’ experience', 'lead'],
-  ]) assert.equal(experienceLevel({ title: 'Junior Engineer', snippet }), level, snippet)
+const matches = (job, prefs) => matchesDetails(job, { ...clearFilters, ...prefs })
+
+test('legacy presets retain supported filters only', () => {
+  const next = normalizeFilters({ experience: ['entry'], remote: true })
+  assert.deepEqual(next, { ...clearFilters, remote: true })
+  assert.equal(hasFilters(normalizeFilters({ experience: ['entry'] })), false)
+  assert.equal(hasFilters({ ...next, remote: false, boards: ['X'] }), true)
+  assert.equal(tenure(29), '2 yr 5 mo')
+  assert.equal(tenure(0), '0 years')
+  assert.equal(tenure(null), 'Not stated')
 })
 
-test('internships and missing requirements have independent options', () => {
-  for (const [title, level] of [
-    ['Engineering Intern', 'intern'],
-    ['Data Scientist, New Grad', 'entry'],
-    ['Backend Engineer II', 'mid'],
-    ['Sr. Data Engineer', 'senior'],
-    ['Staff Engineer', 'lead'],
-    ['Product Designer', 'unknown'],
-    ['Engineering Manager (4–7 years)', 'mid'],
-  ]) assert.equal(experienceLevel({ title, snippet: 'Founded 20 years ago.' }), level, title)
-  assert.equal(experienceLevel({ title: 'Intern', snippet: '1 year of experience' }), 'intern')
-})
-
-test('Ashby links keep their syndication attribution', () => {
-  assert.equal(jobSource({ source: 'Simplify', url: 'https://jobs.ashbyhq.com/team/abc' }), 'Ashby via Simplify')
+test('source badges and multi-board filtering include syndication', () => {
+  const job = { source: 'Simplify', url: 'https://jobs.ashbyhq.com/team/abc' }
+  assert.equal(jobSource(job), 'Ashby via Simplify')
+  assert.equal(matches(job, { boards: ['Lever', 'Ashby'] }), true)
+  assert.equal(matches(job, { boards: ['Simplify'] }), true)
+  assert.equal(matches(job, { boards: ['X'] }), false)
   assert.equal(jobSource({ source: 'Wellfound' }), 'Wellfound')
+  assert.equal(jobSource({ source: 'X', url: 'https://job-boards.greenhouse.io/acme/jobs/123' }), 'Greenhouse via X')
+  assert.equal(jobSource({ url: 'https://fakelever.co/team' }), 'fakelever.co')
+})
+
+test('ambiguous authorization or mere mention does not imply sponsorship', () => {
+  for (const [snippet, expected] of [
+    ['Sponsorship: Offers Sponsorship', 'yes'],
+    ['We offer visa sponsorship.', 'yes'],
+    ['Sponsorship: No', 'no'],
+    ['Visa sponsorship is not available', 'no'],
+    ['We do not sponsor visas for this position', 'no'],
+    ['Work authorization without sponsorship required.', 'no'],
+    ['We cannot offer visa sponsorship', 'no'],
+    ['Will you require visa sponsorship?', 'unknown'],
+    ['Sponsorship: Other', 'unknown'],
+    ['', 'unknown'],
+  ]) assert.ok(matches({ snippet }, { visa: expected }), snippet)
+})
+
+test('minimum pay requires a comparable posted range and pay period', () => {
+  const usd = { pay: 'minimum', amount: '150000' }
+  assert.ok(matches({ salary: '$120k – $150k' }, usd))
+  assert.ok(matches({ salary: 'USD 125,000 – 160,000 / year' }, usd))
+  assert.ok(matches({ snippet: 'Base pay: $120,000 to $180,000 per year.' }, usd))
+  assert.ok(matches({ salary: '₹12-18 LPA' }, { ...usd, currency: 'INR', amount: '1800000' }))
+  assert.ok(matches({ salary: '€45.50/hr' }, { ...usd, currency: 'EUR', period: 'hour', amount: '45' }))
+  for (const salary of ['£160k', 'CA$175,000', 'USD 155,000 per month', '$145K', 'Competitive', '']) {
+    assert.equal(matches({ salary }, usd), false, salary)
+  }
+  assert.equal(matches({ salary: 'Competitive' }, { pay: 'listed' }), false)
+  assert.equal(matches({ snippet: 'A $200,000 travel budget.' }, { pay: 'listed' }), false)
+  assert.equal(jobFacts({ snippet: 'Salary: $45 per hour' }).period, 'hour')
+})
+
+test('job type and freshness combine with board and visa', () => {
+  const job = { title: 'Software engineer', snippet: 'Full-time. Visa sponsorship available.', source: 'Lever' }
+  const prefs = { employment: 'full', fresh: true, boards: ['Lever'], visa: 'yes' }
+  assert.ok(matches(job, prefs))
+  assert.equal(matches({ ...job, title: 'Engineering Intern' }, prefs), false)
+  assert.equal(matches({ ...job, stale: true }, prefs), false)
+  assert.equal(matches({ ...job, reposts: 2 }, prefs), false)
+  assert.equal(matches({ ...job, source: 'Wellfound' }, prefs), false)
 })

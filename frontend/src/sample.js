@@ -306,11 +306,12 @@ export const sampleJobs = roles.map((role, index) => {
     salary,
     url,
     remote: location.startsWith('Remote'),
-    source: 'Demo',
+    source: ['Ashby', 'Greenhouse', 'Wellfound', 'Lever', 'LinkedIn', 'Workday'][index % 6],
     date_found: posted,
     posted_at: posted,
     snippet: [
       role.about,
+      ['Full-time · Visa sponsorship available.', 'Full-time · No visa sponsorship.', 'Contract', 'Full-time'][index % 4],
       "What you'll do\n" + bullets(role.tasks),
       'Requirements\n' + bullets(role.requirements),
     ].join('\n\n'),
