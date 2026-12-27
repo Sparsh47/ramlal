@@ -23,6 +23,7 @@ import { Appearance } from './Appearance'
 import { Commands } from './Commands'
 import { Filters } from './Filters'
 import { clearFilters, hasFilters, inboxEligible, jobSource, matchesDetails } from './jobFilters'
+import { JobSkeletons, SyncLoader } from './SyncLoader'
 import { Pipeline } from './Pipeline'
 import { Detail, JobRow } from './Jobs'
 import { api } from './api'
@@ -181,6 +182,7 @@ function Workspace({ user, setUser }) {
     list.current?.querySelector('[data-id="' + next.id + '"]')?.scrollIntoView({ block: 'nearest' })
   }
   function refresh() {
+    if (busy) return
     if (user) void start()
     else show('auth')
   }
@@ -477,9 +479,10 @@ function Workspace({ user, setUser }) {
                   }}
                 />
               ))}
-              {!job && (
+              {!job && busy && <JobSkeletons />}
+              {!job && !busy && (
                 <div className="empty">
-                  {busy ? 'Loading jobs…' : page === 'Inbox' && !filtered && !filters.query ? 'No matches above 7 yet. Check your résumé and target roles.' : 'No jobs in this view'}
+                  {page === 'Inbox' && !filtered && !filters.query ? 'No matches above 7 yet. Check your résumé and target roles.' : 'No jobs in this view'}
                   {filtered || filters.query ? (
                     <Action onClick={() => setFilters(clearFilters)}>Clear filters</Action>
                   ) : (
@@ -500,17 +503,17 @@ function Workspace({ user, setUser }) {
             />
           ) : (
             <div className="empty">
-              <Inbox size={32} />
-              {busy ? 'Finding your matches…' : 'Choose a job to see the details'}
+              {busy ? <span className="sync-orbit" aria-hidden="true"><Inbox size={18} /></span>
+                : <><Inbox size={32} />Choose a job to see the details</>}
             </div>
           )}
         </main>
       )}
-      <footer className="foot">
-        {user ? (
-          <Action onClick={refresh} disabled={busy}>
-            <RefreshCw size={14} className={busy ? 'spin' : ''} />
-            {reconnecting ? 'Reconnecting…' : progress?.message || (busy ? 'Syncing…' : 'Sync jobs')}
+      <footer className={busy ? 'foot is-busy' : 'foot'}>
+        {busy ? <SyncLoader progress={progress} reconnecting={reconnecting} /> : user ? (
+          <Action onClick={refresh}>
+            <RefreshCw size={14} />
+            {reconnecting ? 'Reconnecting…' : 'Sync jobs'}
           </Action>
         ) : (
           <Action onClick={() => show('auth')}>
