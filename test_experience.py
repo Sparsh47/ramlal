@@ -132,6 +132,37 @@ class ExperienceTest(unittest.TestCase):
         listing.title = "Florist"
         self.assertIsNone(recommendation(listing, resumes, {}, 8))
 
+    def test_region_aliases_and_metadata_do_not_erase_valid_role_matches(self):
+        resumes = prepare_resumes(
+            [
+                SimpleNamespace(
+                    id=1, text="Software Engineer Python, 2 years of experience"
+                )
+            ]
+        )
+        listing = SimpleNamespace(
+            title="SDE1",
+            company="Example",
+            location="Bengaluru",
+            remote=False,
+            salary="",
+            source="Simplify",
+            snippet="Category: Software\nDegrees: Bachelor's, Master's\nSponsorship: Other",
+        )
+        prefs = {"roles": ["Software Engineer"], "locations": ["Bangalore"]}
+        self.assertGreater(recommendation(listing, resumes, prefs, 1)["score"], 7)
+        self.assertIsNone(
+            recommendation(listing, resumes, {**prefs, "locations": ["USA"]}, 1)
+        )
+        listing.location = "Austin, TX"
+        self.assertIsNotNone(
+            recommendation(listing, resumes, {**prefs, "locations": ["USA"]}, 1)
+        )
+        listing.snippet += "\nMust have 5 years of experience"
+        self.assertIsNone(
+            recommendation(listing, resumes, {"roles": ["Software engineer"]}, 1)
+        )
+
     def test_separate_roles_and_early_career_feeds(self):
         resumes = prepare_resumes(
             [

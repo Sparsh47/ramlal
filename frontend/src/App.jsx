@@ -23,7 +23,7 @@ import { Appearance } from './Appearance'
 import { Commands } from './Commands'
 import { Filters } from './Filters'
 import { clearFilters, hasFilters, inboxEligible, jobSource, matchesDetails } from './jobFilters'
-import { JobSkeletons, SyncLoader } from './SyncLoader'
+import { JobSkeletons, SyncLoader, SyncReport } from './SyncLoader'
 import { Pipeline } from './Pipeline'
 import { Detail, JobRow } from './Jobs'
 import { api } from './api'
@@ -43,7 +43,7 @@ function filterJobs(jobs, page, filters, settings, sort, now) {
     if (page === 'Inbox' && !inboxEligible(job)) return false
     if (page === 'Saved' && job.status !== 'Saved') return false
     if (page === 'Pipeline' && !pipelineStages.includes(job.status)) return false
-    if (!matchesDetails(job, filters)) return false
+    if (!matchesDetails(job, filters, now)) return false
     if (filters.status && job.status !== filters.status) return false
     if (job.status === 'Dismissed' && !settings.dismissed && !filters.status) return false
     if ((filters.remote && !job.remote) || job.score < filters.minScore) return false
@@ -94,7 +94,7 @@ function Workspace({ user, setUser }) {
   const [modal, setModal] = useState('')
   const [dismissal, setDismissal] = useState(null)
   const [toast, setToast] = useState('')
-  const { jobs, settings, editSettings, editJob, busy, progress, incoming, reveal, start, reconnecting } =
+  const { jobs, settings, editSettings, editJob, busy, progress, report, incoming, reveal, start, reconnecting } =
     useWorkspace(user, setToast, setUser)
   const notify = setToast
   const [sortOverride, setSort] = useState('')
@@ -225,7 +225,7 @@ function Workspace({ user, setUser }) {
   ]
   useEffect(() => {
     function handle(event) {
-      if (event.defaultPrevented || (user && !user.onboarded) || document.querySelector('dialog.pipeline-editor[open]')) return
+      if (event.defaultPrevented || (user && !user.onboarded) || document.querySelector('dialog.pipeline-editor[open], dialog.sync-screen[open], dialog.sync-report[open]')) return
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
         event.preventDefault()
         if (!modal || modal === 'commands') show('commands')
@@ -521,6 +521,11 @@ function Workspace({ user, setUser }) {
             Demo workspace · Sign in for live jobs
           </Action>
         )}
+        {!busy && report && (
+          <Action className="sync-summary" onClick={() => show('report')} aria-label="View sync details">
+            <b>{report.last_24h} new in 24h</b> · Sync details
+          </Action>
+        )}
         <div className="key-hints">
           <kbd>J</kbd>
           <kbd>K</kbd> Navigate <kbd>S</kbd> Save <kbd>X</kbd> Dismiss <kbd>A</kbd> Apply
@@ -529,6 +534,14 @@ function Workspace({ user, setUser }) {
           </Action>
         </div>
       </footer>
+      {modal === 'report' && report && (
+        <SyncReport report={report} close={close} showRecent={() => {
+          navigate('Inbox')
+          reveal()
+          setNow(Date.now())
+          setFilters({ ...clearFilters, recentMatches: true })
+        }} />
+      )}
       {modal === 'submit' && (
         <Modal className="commands" aria-labelledby="confirm-title" close={close}>
           <div className="confirm-applications">

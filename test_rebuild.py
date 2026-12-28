@@ -11,8 +11,17 @@ from sqlalchemy.orm import Session
 
 from lib.db import Base, engine, utc_now
 from lib.migrate import migrate
-from lib.models import FeedState, Listing, ListingAlias, Match, Resume, User
-from lib.sync import _rebuild_in_transaction, rebuild_jobs
+from lib.models import (
+    Delivery,
+    FeedState,
+    Listing,
+    ListingAlias,
+    Match,
+    Resume,
+    SyncRun,
+    User,
+)
+from lib.sync import _rebuild_in_transaction, _schedule_daily, rebuild_jobs
 
 
 class RebuildTest(unittest.TestCase):
@@ -90,6 +99,57 @@ class RebuildTest(unittest.TestCase):
         ]
         self.batches = {"Example": (lease, jobs, None)}
 
+    def test_scheduler_catches_up_without_repeating_completed_or_active_runs(self):
+        now = utc_now()
+        account = self.db.get(User, self.user_id)
+        account.created_at = now - timedelta(days=3)
+
+        def run(trigger, age, status="completed"):
+            row = SyncRun(
+                user_id=account.id,
+                kind="sync",
+                status=status,
+                updated_at=now - age,
+                created_at=now - age,
+                results={"trigger": trigger, "sources": 1},
+            )
+            self.db.add(row)
+            return row
+
+        run("open", timedelta(minutes=3))
+        background = run("scheduled", timedelta(hours=5))
+        failure = run("scheduled", timedelta(minutes=1), "failed")
+
+        def queued():
+            self.db.flush()
+            with patch(
+                "lib.sync.SessionLocal.begin", return_value=nullcontext(self.db)
+            ):
+                _schedule_daily(24)
+            self.db.flush()
+            return self.db.scalars(select(SyncRun).filter_by(status="queued")).all()
+
+        self.assertFalse(queued())  # Failure backoff
+        failure.updated_at = now - timedelta(minutes=18)
+        for i in range(20):
+            self.db.add(
+                Delivery(
+                    user_id=account.id,
+                    job_id=100 + i,
+                    url=f"https://example.org/{i}",
+                    first_at=now,
+                )
+            )
+        self.assertFalse(queued())  # Target reached
+        delivery = self.db.scalar(select(Delivery).limit(1))
+        delivery.first_at = now - timedelta(hours=25)
+        background.updated_at = now - timedelta(hours=2)
+        self.assertFalse(queued())  # Still within the four-hour interval
+        background.updated_at = now - timedelta(hours=5)
+        (pending,) = queued()
+        self.assertEqual(pending.results["trigger"], "scheduled")
+        self.assertEqual(queued(), [pending])
+
     def test_repair_missing_active_on_version_four(self):
         connection = self.db.connection()
         connection.execute(
@@ -102,6 +162,12 @@ class RebuildTest(unittest.TestCase):
             migrate()
             self.assertEqual(
                 connection.scalar(text("SELECT count(*) FROM listings WHERE active")), 4
+            )
+            self.assertEqual(
+                connection.scalar(text("SELECT count(*) FROM deliveries")), 4
+            )
+            self.assertEqual(
+                connection.scalar(text("SELECT count(first_at) FROM deliveries")), 0
             )
             connection.execute(text("UPDATE listings SET active=false"))
             migrate()

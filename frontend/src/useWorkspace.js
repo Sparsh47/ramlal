@@ -15,7 +15,10 @@ export function useWorkspace(user, notify, endSession) {
   const requests = useRef(new Map())
   const knownIds = useRef(new Set())
   const initial = useRef(true)
-  const manualRun = useRef(null)
+  const requestedRun = useRef(null)
+  const lastFinished = useRef(null)
+  const autoSync = useRef(Boolean(user?.onboarded))
+  const [report, setReport] = useState(null)
   const generation = useRef(0)
   const revisions = useRef(new Map())
   const userId = user?.id
@@ -125,10 +128,41 @@ export function useWorkspace(user, notify, endSession) {
     [notify, endSession],
   )
 
+  const start = useCallback(async (kind = 'sync', trigger = 'manual', signal = undefined) => {
+    if (kind === 'sync') {
+      if (requestedRun.current) return
+      // Ignore older snapshots until the server tells us which run to follow.
+      requestedRun.current = 'pending'
+    }
+    setProgress({ kind, status: 'queued', message: 'Starting…' })
+    try {
+      const { data } = await api.post(kind === 'sync' ? '/sync' : '/agent-apply', null, {
+        signal, params: kind === 'sync' ? { trigger } : undefined,
+      })
+      if (signal?.aborted) return
+      if (kind === 'sync') {
+        requestedRun.current = data.job_id
+        setProgress({ kind, id: data.job_id, status: 'queued', message: 'Checking job boards…' })
+      }
+    } catch (error) {
+      if (kind === 'sync') requestedRun.current = null
+      if (signal?.aborted) return
+      setProgress(null)
+      notify(error.response?.data?.detail || 'Request failed. Please try again.')
+    }
+  }, [notify])
+
   useEffect(() => {
     if (!userId || !user.onboarded) return
     const controller = new AbortController()
     const { signal } = controller
+    // Only an already-onboarded workspace needs a POST on mount. Finishing
+    // onboarding queues its own sync. Defer past StrictMode's setup/cleanup.
+    const opening = window.setTimeout(() => {
+      if (!autoSync.current) return
+      autoSync.current = false
+      void start('sync', 'open', signal)
+    }, 0)
     const events = new EventSource(api.defaults.baseURL + '/events?account=' + userId, {
       withCredentials: true,
     })
@@ -163,20 +197,29 @@ export function useWorkspace(user, notify, endSession) {
     })
     events.onmessage = (event) => receive(JSON.parse(event.data))
     function receive(run) {
-      if (run.kind === 'sync' && manualRun.current) {
-        if (manualRun.current !== run.id) return
+      // A proxy can release buffered progress after polling saw completion.
+      if (run.kind === 'sync' && run.id === lastFinished.current) {
+        active.delete('sync')
+        return
+      }
+      if (run.kind === 'sync' && requestedRun.current) {
+        if (requestedRun.current !== run.id) return
         if (!running(run)) {
-          manualRun.current = null
+          requestedRun.current = null
           initial.current = true
           active.set(run.kind, run)
         }
       }
+      if (run.kind === 'sync' && run.status === 'completed' && run.results?.daily_target) {
+        setReport(run.results)
+      }
       if (running(run)) {
         active.set(run.kind, run)
-        setProgress(run)
+        if (!requestedRun.current || run.kind === 'sync') setProgress(run)
       } else {
+        if (run.kind === 'sync') lastFinished.current = run.id
         const seen = active.delete(run.kind)
-        setProgress([...active.values()].at(-1) || null)
+        if (!requestedRun.current) setProgress([...active.values()].at(-1) || null)
         if (seen || run.status === 'completed') void load(signal)
         if (seen || run.status === 'failed') notify(run.message)
       }
@@ -184,15 +227,16 @@ export function useWorkspace(user, notify, endSession) {
     void load(signal)
     return () => {
       controller.abort()
+      window.clearTimeout(opening)
       clearRetry()
       events.close()
     }
-  }, [userId, user?.onboarded, load, notify, endSession])
+  }, [userId, user?.onboarded, load, notify, endSession, start])
 
   // Some reverse proxies buffer EventSource messages. Follow the exact job
   // returned by POST as a fallback, including quick runs between snapshots.
   useEffect(() => {
-    if (!progress?.id || progress.id !== manualRun.current) return
+    if (!progress?.id || progress.id !== requestedRun.current) return
     const id = progress.id
     const controller = new AbortController()
     const { signal } = controller
@@ -200,10 +244,12 @@ export function useWorkspace(user, notify, endSession) {
     async function poll() {
       try {
         const { data } = await api.get('/resume/status/' + id, { signal })
-        if (signal.aborted || manualRun.current !== id) return
+        if (signal.aborted || requestedRun.current !== id) return
         if (!running(data)) {
-          manualRun.current = null
+          lastFinished.current = id
+          requestedRun.current = null
           initial.current = true
+          if (data.status === 'completed' && data.daily_target) setReport(data)
           setProgress(null)
           notify(data.message)
           void load(new AbortController().signal)
@@ -211,8 +257,14 @@ export function useWorkspace(user, notify, endSession) {
         }
         setProgress({ ...data, id, kind: 'sync' })
       } catch (error) {
-        if (signal.aborted || manualRun.current !== id) return
+        if (signal.aborted || requestedRun.current !== id) return
         if (error.response?.status === 401) return endSession(null)
+        if (error.response?.status === 404) {
+          requestedRun.current = null
+          setProgress(null)
+          notify('Sync status unavailable. Please try again.')
+          return
+        }
       }
       timer = window.setTimeout(poll, 3000)
     }
@@ -223,25 +275,13 @@ export function useWorkspace(user, notify, endSession) {
     }
   }, [progress?.id, endSession, notify, load])
 
-  async function start(kind = 'sync') {
-    setProgress({ kind, status: 'queued', message: 'Starting…' })
-    try {
-      const { data } = await api.post(kind === 'sync' ? '/sync' : '/agent-apply')
-      if (kind === 'sync') {
-        manualRun.current = data.job_id
-        setProgress({ kind, id: data.job_id, status: 'queued', message: 'Checking job boards…' })
-      }
-    } catch (error) {
-      setProgress(null)
-      notify(error.response?.data?.detail || 'Request failed. Please try again.')
-    }
-  }
   return {
     jobs,
     settings,
     editSettings,
     editJob,
     progress,
+    report,
     reconnecting,
     busy: loading || running(progress),
     incoming,

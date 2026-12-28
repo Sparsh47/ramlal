@@ -31,6 +31,7 @@ class Filters(SettingsModel):
     amount: str = Field(default="", pattern=r"^\d{0,10}$")
     employment: Literal["", "full", "part", "intern", "contract"] = ""
     fresh: bool = False
+    recentMatches: bool = False
     days: int = Field(default=0, ge=0, le=36500)
     location: FilterText = ""
     from_date: str = Field(default="", alias="from")

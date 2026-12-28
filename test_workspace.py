@@ -108,6 +108,46 @@ class WorkspaceTest(unittest.TestCase):
         self.assertFalse(saved["recommended"])
 
     @patch("lib.sync.refresh_catalog", return_value=1)
+    def test_first_time_matches_and_open_trigger(self, refresh):
+        self.a.post(
+            "/api/resume",
+            data={"text": "Python developer Django with 2 years of experience"},
+        )
+        self.a.put(
+            "/api/preferences", json={"roles": ["Python developer"]}
+        ).raise_for_status()
+        self.assertIsNotNone(self.job(self.a)["delivered_at"])
+
+        def sync():
+            run = self.a.post("/api/sync?trigger=open").json()["job_id"]
+            result = self.a.get(f"/api/resume/status/{run}").json()
+            self.assertEqual(result["trigger"], "open")
+            self.assertFalse(refresh.call_args.kwargs["force"])
+            self.assertEqual(result["daily_target"], 20)
+            self.assertEqual(
+                result["checked"],
+                result["updated_count"] + sum(result["excluded"].values()),
+            )
+            return result
+
+        baseline = sync()
+        self.assertEqual(baseline["new_count"], 0)
+        self.assertGreaterEqual(baseline["last_24h"], 1)
+        with SessionLocal.begin() as db:
+            db.get(
+                Listing, self.job_id
+            ).snippet = "Python Django. 6 years of experience"
+        self.assertGreaterEqual(sync()["excluded"]["experience"], 1)
+        with SessionLocal.begin() as db:
+            self.assertIsNone(
+                db.get(Match, (self.a.get("/api/me").json()["id"], self.job_id))
+            )
+            db.get(Listing, self.job_id).snippet = "Python Django"
+        restored = sync()
+        self.assertEqual(restored["new_count"], 0)
+        self.assertEqual(restored["last_24h"], baseline["last_24h"])
+
+    @patch("lib.sync.refresh_catalog", return_value=1)
     def test_strict_score_boundary(self, _refresh):
         user_id = self.a.get("/api/me").json()["id"]
         uploaded = self.a.post(

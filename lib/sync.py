@@ -4,17 +4,18 @@ import asyncio
 import logging
 import os
 import threading
+from collections import Counter
 from contextlib import asynccontextmanager
 from datetime import timedelta
 
-from sqlalchemy import and_, delete, or_, select, text, update
+from sqlalchemy import and_, delete, func, literal, or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import SQLAlchemyError
 
 from lib.catalog import refresh_catalog
 from lib.db import SessionLocal, engine, utc_now
 from lib.matching import SCORE_CUTOFF, prepare_feedback, prepare_resumes, recommendation
-from lib.models import Listing, Match, Resume, SyncRun, User
+from lib.models import Delivery, Listing, Match, Resume, SyncRun, User
 
 logger = logging.getLogger(__name__)
 
@@ -23,13 +24,16 @@ _slots = threading.BoundedSemaphore(3)
 STALE_AFTER = timedelta(minutes=2)
 MAX_ATTEMPTS = 3
 POLL_SECONDS = 3
+DAILY_TARGET = 20
 
 
 def lock_account(db, user_id):
     return db.get(User, user_id, with_for_update=True, populate_existing=True)
 
 
-def enqueue(db, user, kind="sync", *, job_ids=None, manual=False):
+def enqueue(
+    db, user, kind="sync", *, job_ids=None, manual=False, trigger="profile", feeds=None
+):
     """Caller holds the account row lock until the profile and run commit together."""
     active = db.scalar(
         select(SyncRun)
@@ -49,6 +53,8 @@ def enqueue(db, user, kind="sync", *, job_ids=None, manual=False):
         results={
             "revision": user.revision,
             "manual": manual,
+            "trigger": "manual" if manual else trigger,
+            **({"feeds": feeds} if feeds is not None else {}),
             **({"job_ids": job_ids} if kind == "agent" else {}),
         },
     )
@@ -68,13 +74,13 @@ def _resumes(db, user_id):
 
 
 def _catalog(db):
-    return [
-        job
-        for job in db.scalars(
-            select(Listing).where(Listing.active).order_by(Listing.id)
-        )
-        if not job.fee_gated
-    ]
+    # Keep descriptions out of memory between batches, especially on small dynos.
+    return db.scalars(
+        select(Listing)
+        .where(Listing.active)
+        .order_by(Listing.id)
+        .execution_options(yield_per=200)
+    )
 
 
 def _feedback(db, user_id):
@@ -91,18 +97,34 @@ def _feedback(db, user_id):
     )
 
 
-def _recommendations(user_id, revision, preferences, resumes, feedback, jobs, progress):
-    progress(0, len(jobs), f"Checking {len(jobs)} jobs against your résumé")
+def _recommendations(
+    user_id,
+    revision,
+    preferences,
+    resumes,
+    feedback,
+    jobs,
+    progress,
+    excluded,
+    *,
+    total,
+):
+    progress(0, total, f"Checking {total} jobs against your résumé")
     rows = []
     for index, listing in enumerate(jobs, 1):
-        match = recommendation(listing, resumes, preferences, revision, feedback)
-        if match:
-            rows.append(dict(user_id=user_id, job_id=listing.id, **match))
-        if index % 25 == 0 or index == len(jobs):
+        if listing.fee_gated:
+            excluded["payment"] += 1
+        else:
+            match = recommendation(
+                listing, resumes, preferences, revision, feedback, excluded=excluded
+            )
+            if match:
+                rows.append(dict(user_id=user_id, job_id=listing.id, **match))
+        if index % max(25, total // 60) == 0 or index == total:
             progress(
                 index,
-                len(jobs),
-                f"Checked {index} of {len(jobs)} · {len(rows)} matches",
+                total,
+                f"Checked {index} of {total} · {len(rows)} matches",
             )
 
     return rows
@@ -120,6 +142,35 @@ def _untracked():
         Match.agent_failure_reason == "",
         Match.last_attempted_at.is_(None),
     )
+
+
+def _record_deliveries(db, user_id, rows):
+    # Publish new counts in the same account transaction as the matches.
+    now = utc_now()
+    added = 0
+    for offset in range(0, len(rows), 500):
+        ids = [row["job_id"] for row in rows[offset : offset + 500]]
+        statement = (
+            insert(Delivery)
+            .from_select(
+                ["user_id", "job_id", "url", "first_at"],
+                select(literal(user_id), Listing.id, Listing.url, literal(now)).where(
+                    Listing.id.in_(ids)
+                ),
+            )
+            .on_conflict_do_nothing()
+            .returning(Delivery.job_id)
+        )
+        added += len(db.scalars(statement).all())
+    recent = db.scalar(
+        select(func.count())
+        .select_from(Delivery)
+        .where(
+            Delivery.user_id == user_id,
+            Delivery.first_at >= now - timedelta(hours=24),
+        )
+    )
+    return {"new_count": added, "last_24h": recent, "daily_target": DAILY_TARGET}
 
 
 def _replace_matches(db, user_id, rows):
@@ -146,7 +197,7 @@ def _replace_matches(db, user_id, rows):
         )
 
 
-def score_account(user_id, revision, progress, fetch=True, manual=False):
+def score_account(user_id, revision, progress, fetch=True, manual=False, *, stats):
     with SessionLocal() as db:
         user = db.get(User, user_id)
         if user is None or user.revision != revision:
@@ -156,20 +207,64 @@ def score_account(user_id, revision, progress, fetch=True, manual=False):
         if not resumes:
             return 0, None, 0
     # No connection is held while refreshing the public, account-independent feeds.
-    sources = refresh_catalog(progress, force=manual) if fetch else None
+    feeds = stats.setdefault("feeds", {})
+    if fetch:
+        sources = refresh_catalog(progress, force=manual, stats=feeds)
+    else:
+        sources = feeds.get("refreshed")
+    excluded = Counter()
     with SessionLocal() as db:
-        jobs = _catalog(db)
+        total, recent = db.execute(
+            select(
+                func.count(),
+                func.count().filter(
+                    Listing.date_found >= utc_now() - timedelta(hours=24)
+                ),
+            )
+            .select_from(Listing)
+            .where(Listing.active)
+        ).one()
+        stats["catalog_last_24h"] = recent
         feedback = _feedback(db, user_id)
-
-    rows = _recommendations(
-        user_id, revision, preferences, resumes, feedback, jobs, progress
-    )
+        rows = _recommendations(
+            user_id,
+            revision,
+            preferences,
+            resumes,
+            feedback,
+            _catalog(db),
+            progress,
+            excluded,
+            total=total,
+        )
+    checked = len(rows) + sum(excluded.values())
+    stats["excluded"] = dict(excluded)
     with SessionLocal.begin() as db:
         account = lock_account(db, user_id)
         if not account or account.revision != revision:
-            return 0, sources, len(jobs)
+            return 0, sources, checked
         _replace_matches(db, user_id, rows)
-    return len(rows), sources, len(jobs)
+        stats.update(_record_deliveries(db, user_id, rows))
+        trigger = SyncRun.results["trigger"].as_string()
+        last_background = db.execute(
+            select(SyncRun.updated_at, trigger, SyncRun.status)
+            .where(
+                SyncRun.user_id == user_id,
+                SyncRun.kind == "sync",
+                SyncRun.status.in_(["completed", "failed"]),
+                trigger.in_(["scheduled", "cli"]),
+            )
+            .order_by(SyncRun.updated_at.desc())
+            .limit(1)
+        ).first()
+        if last_background:
+            timestamp, source, status = last_background
+            stats.update(
+                last_background=timestamp.isoformat() + "Z",
+                background_kind=source,
+                background_status=status,
+            )
+    return len(rows), sources, checked
 
 
 def _claim(run_id):
@@ -206,7 +301,7 @@ def _claim(run_id):
             run.results["revision"],
             attempts + 1,
             run.results.get("job_ids"),
-            run.results.get("manual", False),
+            run.results,
         )
 
 
@@ -214,7 +309,7 @@ def _execute(run_id, fetch):
     claim = _claim(run_id)
     if not claim:
         return
-    user_id, kind, revision, attempt, job_ids, manual = claim
+    user_id, kind, revision, attempt, job_ids, metadata = claim
 
     def report(completed, total, message, **fields):
         with SessionLocal.begin() as db:
@@ -238,21 +333,42 @@ def _execute(run_id, fetch):
             message = f"Agent finished · {result['applied']} applied, {result['failed']} failed, {result['skipped']} skipped"
             count = result["total"]
         else:
-            count, sources, checked = score_account(
-                user_id, revision, report, fetch, manual
-            )
             result = {
-                "updated_count": count,
-                "checked": checked,
-                "sources": sources,
-                "screened": True,
-                "score_cutoff": SCORE_CUTOFF,
+                "trigger": metadata.get("trigger", "profile"),
+                "schedule_hours": _schedule_hours(),
             }
+            if not fetch and "feeds" in metadata:
+                result["feeds"] = metadata["feeds"]
+            count, sources, checked = score_account(
+                user_id,
+                revision,
+                report,
+                fetch,
+                metadata.get("manual", False),
+                stats=result,
+            )
+            if result["trigger"] in ("scheduled", "cli"):
+                result.update(
+                    last_background=utc_now().isoformat() + "Z",
+                    background_kind=result["trigger"],
+                    background_status="completed",
+                )
+            result.update(
+                {
+                    "updated_count": count,
+                    "checked": checked,
+                    "sources": sources,
+                    "screened": True,
+                    "score_cutoff": SCORE_CUTOFF,
+                }
+            )
             message = (
-                f"Checked {checked} listings · {count} matches above {SCORE_CUTOFF:g}"
+                f"Checked {checked:,} listings · {result.get('new_count', 0)} new · "
+                f"{count} matches above {SCORE_CUTOFF:g}"
             )
             if sources == 0:
-                message += " · No fresh sources available"
+                message += " · No sources available"
+            logger.info("Sync %s %s %s", run_id, message, result)
         report(count, count, message, status="completed", results=result)
     except Exception:
         logger.exception("Run %s failed", run_id)
@@ -297,26 +413,51 @@ def _schedule_daily(hours):
             text("SELECT pg_try_advisory_xact_lock(hashtext('ramlal:daily'))")
         ):
             return
-        cutoff = utc_now() - timedelta(hours=hours)
-        fresh = (
+        now = utc_now()
+        cutoff = now - timedelta(hours=hours)
+        # Retry below-target workspaces throughout the day. An open, edit
+        # or failed run must not keep postponing the scheduled fetch.
+        catch_up = now - timedelta(hours=min(4, hours))
+        met_target = (
+            select(Delivery.job_id)
+            .where(
+                Delivery.user_id == User.id,
+                Delivery.first_at >= now - timedelta(hours=24),
+            )
+            .offset(DAILY_TARGET - 1)
+            .correlate(User)
+            .exists()
+        )
+        recent = (
             select(SyncRun.id)
             .where(
                 SyncRun.user_id == User.id,
                 SyncRun.kind == "sync",
                 or_(
-                    SyncRun.created_at >= cutoff,
                     SyncRun.status.in_(["running", "queued"]),
+                    and_(
+                        SyncRun.status == "failed",
+                        SyncRun.updated_at >= now - timedelta(minutes=15),
+                    ),
+                    and_(
+                        SyncRun.status == "completed",
+                        SyncRun.results["trigger"]
+                        .as_string()
+                        .in_(["scheduled", "cli"]),
+                        SyncRun.updated_at >= cutoff,
+                        or_(SyncRun.updated_at >= catch_up, met_target),
+                        or_(
+                            SyncRun.results["sources"].as_integer().is_distinct_from(0),
+                            SyncRun.updated_at >= now - timedelta(hours=1),
+                        ),
+                    ),
                 ),
             )
             .exists()
         )
         due = (
             select(User.id, User.revision)
-            .where(
-                User.onboarded,
-                User.created_at < cutoff,
-                ~fresh,
-            )
+            .where(User.onboarded, User.created_at < catch_up, ~recent)
             .with_for_update(skip_locked=True)
         )
         for account_id, revision in db.execute(due):
@@ -325,7 +466,7 @@ def _schedule_daily(hours):
                     user_id=account_id,
                     kind="sync",
                     message="Daily sync queued",
-                    results={"revision": revision},
+                    results={"revision": revision, "trigger": "scheduled"},
                 )
             )
 
@@ -351,7 +492,7 @@ def _pending_runs():
         ).all()
 
 
-async def _worker(stop):
+def _schedule_hours():
     try:
         hours = int(os.getenv("RAMLAL_SYNC_INTERVAL_HOURS", "24"))
         if not 0 <= hours <= 8760:
@@ -359,7 +500,12 @@ async def _worker(stop):
     except ValueError:
         logger.warning("Invalid RAMLAL_SYNC_INTERVAL_HOURS. Using 24 hours.")
         hours = 24
-    next_check = utc_now() + timedelta(minutes=1)
+    return hours
+
+
+async def _worker(stop):
+    hours = _schedule_hours()
+    next_check = utc_now()
     while not stop.is_set():
         try:
             if hours > 0 and utc_now() >= next_check:
@@ -373,7 +519,7 @@ async def _worker(stop):
             logger.exception("Queue poll failed")
         try:
             await asyncio.wait_for(stop.wait(), timeout=POLL_SECONDS)
-        except asyncio.TimeoutError:
+        except TimeoutError:
             pass
 
 
@@ -413,14 +559,27 @@ def sync_all():
     from lib.migrate import migrate
 
     migrate()
-    refresh_catalog(lambda done, total, message: print(message), force=True)
+    feeds = {}
+    refresh_catalog(
+        lambda done, total, message: print(message, flush=True), force=True, stats=feeds
+    )
     with SessionLocal() as db:
         ids = db.scalars(select(User.id).where(User.onboarded)).all()
+    failed = False
     for account_id in ids:
         with SessionLocal.begin() as db:
-            run_id, created = enqueue(db, lock_account(db, account_id))
+            run_id, created = enqueue(
+                db, lock_account(db, account_id), trigger="cli", feeds=feeds
+            )
         if created:
             run_task(run_id, fetch=False)
+        with SessionLocal() as db:
+            run = db.get(SyncRun, run_id)
+            if run:
+                print(f"Sync {run.id} · {run.status} · {run.message}", flush=True)
+                failed |= run.status == "failed" or (created and run.status == "queued")
+    if failed:
+        raise RuntimeError("Some account syncs did not finish. Check the worker logs.")
 
 
 def _rebuild_in_transaction(db, batches):
@@ -467,11 +626,14 @@ def _rebuild_in_transaction(db, batches):
             )
         sources += int(ok)
     db.flush()
-    catalog = _catalog(db)
+    catalog = [job for job in _catalog(db) if not job.fee_gated]
+    recent_cutoff = utc_now() - timedelta(hours=24)
+    catalog_recent = sum(job.date_found >= recent_cutoff for job in catalog)
     if not catalog:
         raise RuntimeError("No fresh listings available. No jobs replaced.")
     total = 0
     for user, resumes in profiles:
+        excluded = Counter()
         rows = _recommendations(
             user.id,
             user.revision,
@@ -480,8 +642,11 @@ def _rebuild_in_transaction(db, batches):
             _feedback(db, user.id),
             catalog,
             lambda *_: None,
+            excluded,
+            total=len(catalog),
         )
         _replace_matches(db, user.id, rows)
+        delivery = _record_deliveries(db, user.id, rows)
         total += len(rows)
         db.add(
             SyncRun(
@@ -495,6 +660,11 @@ def _rebuild_in_transaction(db, batches):
                     "screened": True,
                     "score_cutoff": SCORE_CUTOFF,
                     "updated_count": len(rows),
+                    "checked": len(catalog),
+                    "catalog_last_24h": catalog_recent,
+                    "excluded": dict(excluded),
+                    "schedule_hours": _schedule_hours(),
+                    **delivery,
                     "sources": sources,
                 },
             )

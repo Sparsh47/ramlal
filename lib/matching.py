@@ -4,7 +4,8 @@ import re
 import unicodedata
 from collections import Counter
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
+from functools import lru_cache
 
 from lib.experience import requirement, resume_months
 
@@ -83,7 +84,8 @@ def _skills(text: str) -> set[str]:
 def _terms(text: str) -> set[str]:
     text = re.sub(r"\b(front|back|full)[ -](end|stack)\b", r"\1\2", text.casefold())
     text = re.sub(r"\bengineering\b", "engineer", text)
-    text = re.sub(r"\b(?:swe|sde)\b", "software engineer", text)
+    text = re.sub(r"\b(?:swe|sde)(?=\d?\b)", "software engineer ", text)
+    text = re.sub(r"\bsoftware development engineer\b", "software engineer", text)
     # Use the same title vocabulary for both sides of the comparison. Don't
     # treat a business developer as an engineer.
     text = re.sub(
@@ -123,6 +125,43 @@ def _contains(text: str, phrase: str) -> bool:
     )
 
 
+_PLACE_ALIASES = (
+    ("bangalore", "bengaluru"),
+    ("gurgaon", "gurugram"),
+    ("bombay", "mumbai"),
+    ("nyc", "new york city", "new york, ny"),
+    ("san francisco", "sf"),
+    ("united states", "us", "usa", "u.s.", "u.s.a."),
+    ("united kingdom", "uk"),
+)
+
+
+@lru_cache(maxsize=1024)
+def _place_names(location):
+    # Public job locations only. Match a city alias in either direction.
+    result = location
+    for names in _PLACE_ALIASES:
+        if any(_contains(location, name) for name in names):
+            result += " · " + " · ".join(names)
+    if re.search(
+        r"\b(?:bengaluru|bangalore|gurgaon|gurugram|mumbai|delhi|noida|pune|chennai|kolkata|ahmedabad)\b",
+        location,
+        re.IGNORECASE,
+    ):
+        result += " · India"
+    # A city and a US state code are common in the Simplify archives.
+    if re.search(
+        r",\s*(?:AL|AK|AZ|AR|CA|CO|CT|DC|DE|FL|GA|HI|ID|IL|IN|IA|KS|KY|LA|ME|MD|MA|MI|MN|MS|MO|MT|NE|NV|NH|NJ|NM|NY|NC|ND|OH|OK|OR|PA|RI|SC|SD|TN|TX|UT|VT|VA|WA|WV|WI|WY)\b",
+        location,
+    ):
+        result += " · United States · US · USA"
+    return result
+
+
+def _local(location, places):
+    return any(_contains(_place_names(location), place) for place in places)
+
+
 def _work_mode(listing):
     metadata = f"{listing.title} {listing.location}"
     if _contains(metadata, "hybrid"):
@@ -154,7 +193,7 @@ def _preference_score(listing, preferences, title_terms, description):
         if mode != found_mode:
             reasons.append(f"Work arrangement differs from your {mode} preference")
     if locations and listing.location:
-        local = any(_contains(listing.location, place) for place in locations)
+        local = _local(listing.location, locations)
         if local:
             points += 0.5
         elif not listing.remote:
@@ -256,8 +295,8 @@ def _red_flags(listing, description, blocked, resume):
     posted = getattr(listing, "posted_at", None) or getattr(listing, "date_found", None)
     if posted:
         if posted.tzinfo is None:
-            posted = posted.replace(tzinfo=timezone.utc)
-        age = (datetime.now(timezone.utc) - posted).days
+            posted = posted.replace(tzinfo=UTC)
+        age = (datetime.now(UTC) - posted).days
         if age >= 30:
             flags.append(f"Listed for at least {age} days. Check that the role is still open.")
     if getattr(listing, "reposts", 0) >= 2:
@@ -323,8 +362,13 @@ def _related(wanted, offered):
     return bool(focus & offered) and _coverage(wanted, offered) >= 0.45
 
 
-def eligible_resumes(listing, resumes, preferences):
+def eligible_resumes(listing, resumes, preferences, excluded=None):
     """Check role, hard exclusions and tenure before ranking any new listing."""
+    def reject(reason, level=None):
+        if excluded is not None:
+            excluded[reason] += 1
+        return [], level
+
     title = _terms(listing.title)
     roles = preferences.get("roles") or []
     internship = r"\b(?:intern(?:ship)?s?|co-op)\b"
@@ -343,23 +387,23 @@ def eligible_resumes(listing, resumes, preferences):
         if _related(terms, title) or (is_internship and not terms)
     ]
     if roles and not related:
-        return [], None
+        return reject("role")
     mode = preferences.get("remote", "any")
     actual = _work_mode(listing)
     if mode != "any" and mode != actual:
-        return [], None
+        return reject("work_mode")
     places = preferences.get("locations") or []
     if (
         places
         and listing.location
         and actual != "remote"
-        and not any(_contains(listing.location, place) for place in places)
+        and not _local(listing.location, places)
     ):
-        return [], None
+        return reject("location")
     description = f"{listing.title} {listing.snippet}"
     details = f"{description} {listing.company} {listing.location} {listing.salary} {actual or ''}"
     if any(_contains(details, term) for term in preferences.get("dealbreakers", [])):
-        return [], None
+        return reject("dealbreaker")
     # The two Simplify archives are curated for internships and new graduates.
     # The original job title and explicit requirements still take precedence.
     hint = " Internship" if is_internship else ""
@@ -368,7 +412,7 @@ def eligible_resumes(listing, resumes, preferences):
     level = requirement(listing.title + hint, listing.snippet)
     qualified = [r for r in resumes if level.accepts(r.months)]
     if not qualified:
-        return [], level
+        return reject("experience", level)
     skills = _skills(description) - {
         "English",
         "Leadership",
@@ -386,15 +430,19 @@ def eligible_resumes(listing, resumes, preferences):
         )
         if role or len(shared) >= 2 or (shared and title & resume.terms):
             fits.append(resume)
-    return fits, level
+    return (fits, level) if fits else reject("evidence", level)
 
 
-def recommendation(listing, resumes, preferences, revision, feedback=()):
-    eligible, level = eligible_resumes(listing, resumes, preferences)
+def recommendation(
+    listing, resumes, preferences, revision, feedback=(), *, excluded=None
+):
+    eligible, level = eligible_resumes(listing, resumes, preferences, excluded)
     if not eligible:
         return None
     match = best_match(listing, eligible, preferences, feedback)
     if match["score"] <= SCORE_CUTOFF:
+        if excluded is not None:
+            excluded["score"] += 1
         return None
     resume = next(r for r in eligible if r.id == match["resume_id"])
     match["analysis"].update(
@@ -412,8 +460,19 @@ def best_match(listing, resumes, preferences, feedback=()) -> dict:
     title = _normalize(listing.title)
     description = _normalize(f"{title} {listing.snippet or ''}")
     title_terms = _terms(title)
-    keywords = _terms(description)
-    skills = _skills(description)
+    # An archive's degree/sponsorship labels are not résumé keywords. They
+    # still participate in dealbreakers and red flags above and below.
+    evidence = description
+    if getattr(listing, "source", "") in {"Simplify", "Simplify Internships"}:
+        content = re.sub(
+            r"^(?:Category|Degrees|Sponsorship|Job type):.*$",
+            "",
+            listing.snippet or "",
+            flags=re.MULTILINE,
+        )
+        evidence = _normalize(f"{title} {content}")
+    keywords = _terms(evidence)
+    skills = _skills(evidence)
     if resumes and not isinstance(resumes[0], ResumeEvidence):
         resumes = prepare_resumes(resumes)
     if not resumes:
@@ -421,7 +480,12 @@ def best_match(listing, resumes, preferences, feedback=()) -> dict:
             "resume_id": None,
             "score": 0.0,
             "reasons": "Add a résumé to see your match.",
-            "analysis": {"matched_skills": [], "missing_skills": [], "why": [], "red_flags": []},
+            "analysis": {
+                "matched_skills": [],
+                "missing_skills": [],
+                "why": [],
+                "red_flags": [],
+            },
         }
 
     def evidence_score(resume):

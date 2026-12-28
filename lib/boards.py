@@ -29,8 +29,33 @@ DEFAULT_BOARDS = {
         "ema": "Ema",
         "applied": "Applied Intuition",
         "shield": "Shield AI",
+        "openai": "OpenAI",
+        "posthog": "PostHog",
+        "supabase": "Supabase",
+        "deel": "Deel",
+        "perplexity": "Perplexity",
+        "replit": "Replit",
+        "cursor": "Cursor",
+        "elevenlabs": "ElevenLabs",
     },
-    "Greenhouse": {"cloudflare": "Cloudflare", "figma": "Figma"},
+    "Greenhouse": {
+        "cloudflare": "Cloudflare",
+        "figma": "Figma",
+        "stripe": "Stripe",
+        "databricks": "Databricks",
+        "coinbase": "Coinbase",
+        "mongodb": "MongoDB",
+        "rubrik": "Rubrik",
+        "phonepe": "PhonePe",
+        "razorpaysoftwareprivatelimited": "Razorpay",
+        "postman": "Postman",
+        "airbnb": "Airbnb",
+        "datadog": "Datadog",
+        "pinterest": "Pinterest",
+        "dropbox": "Dropbox",
+        "okta": "Okta",
+        "twilio": "Twilio",
+    },
     "Lever": {"spotify": "Spotify", "zoox": "Zoox"},
     "SmartRecruiters": {"Visa": "Visa", "BoschGroup": "Bosch"},
     "Workday": {
@@ -305,9 +330,18 @@ def _adapt(board: Board, row: dict, now: datetime) -> dict | None:
     if provider == "Ashby":
         if row.get("isListed") is False:
             return None
+        locations = [_str(row.get("location"))]
+        if isinstance(row.get("secondaryLocations"), list):
+            locations.extend(
+                _str(_obj(item).get("location")) for item in row["secondaryLocations"]
+            )
+        address = _obj(_obj(row.get("address")).get("postalAddress"))
+        country = _str(address.get("addressCountry"))
+        if country and country.casefold() not in locations[0].casefold():
+            locations[0] = ", ".join(filter(None, (locations[0], country)))
         job.update(
             url=row.get("jobUrl") or row.get("applyUrl"),
-            location=row.get("location"),
+            location=" · ".join(dict.fromkeys(filter(None, locations))),
             remote=row.get("isRemote") is True or row.get("workplaceType") == "Remote",
             description=row.get("descriptionHtml") or row.get("descriptionPlain"),
             created_at=row.get("publishedAt"),

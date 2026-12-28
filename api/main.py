@@ -25,7 +25,7 @@ from api.tailoring import router as tailoring_router
 from lib.db import utc_now
 from lib.matching import SCORE_CUTOFF
 from lib.migrate import migrate
-from lib.models import Listing, Match, Resume, SyncRun, User
+from lib.models import Delivery, Listing, Match, Resume, SyncRun, User
 from lib.sync import enqueue, lifespan, lock_account, run_task
 
 migrate()
@@ -206,8 +206,11 @@ def delete_resume(resume_id: int, tasks: BackgroundTasks, user: Account, db: Dat
 
 def jobs_for(user_id):
     return (
-        select(Match, Listing, Resume.label)
+        select(Match, Listing, Resume.label, Delivery.first_at)
         .join(Listing, Listing.id == Match.job_id)
+        .outerjoin(
+            Delivery, (Delivery.user_id == user_id) & (Delivery.url == Listing.url)
+        )
         .outerjoin(Resume, (Resume.id == Match.resume_id) & (Resume.user_id == user_id))
         .where(Match.user_id == user_id)
     )
@@ -216,7 +219,7 @@ def jobs_for(user_id):
 APPLIED = {"Applied", "Interviewing", "Offer", "Rejected"}
 
 
-def job_data(user, match, job, label):
+def job_data(user, match, job, label, first_at):
     return {
         "id": job.id,
         "title": job.title,
@@ -227,6 +230,7 @@ def job_data(user, match, job, label):
         "remote": job.remote,
         "salary": job.salary,
         "source": job.source,
+        "delivered_at": first_at.isoformat() + "Z" if first_at else None,
         "date_found": job.date_found.isoformat() + "Z",
         "posted_at": job.posted_at.isoformat() + "Z" if job.posted_at else None,
         "auto_apply_ready": job.auto_apply_ready,
@@ -319,7 +323,7 @@ def set_stage(match, status):
 
 @app.put("/api/jobs/{job_id}/apply")
 def toggle_apply(job_id: int, user: Account, db: Database):
-    match, _, _ = get_match(db, user, job_id)
+    match = get_match(db, user, job_id)[0]
     applied = match.status not in APPLIED
     set_stage(match, "Applied" if applied else "New")
     db.commit()
@@ -379,11 +383,16 @@ def dismiss(job_id: int, tasks: BackgroundTasks, user: Account, db: Database):
 
 
 @app.post("/api/sync", status_code=202)
-def sync(tasks: BackgroundTasks, user: Account, db: Database):
+def sync(
+    tasks: BackgroundTasks,
+    user: Account,
+    db: Database,
+    trigger: Literal["manual", "open"] = "manual",
+):
     user = lock_account(db, user.id)
     if not user.onboarded:
         raise HTTPException(422, "Finish setting up your profile first.")
-    run_id, created = enqueue(db, user, manual=True)
+    run_id, created = enqueue(db, user, manual=trigger == "manual", trigger=trigger)
     db.commit()
     if created:
         tasks.add_task(run_task, run_id)

@@ -186,7 +186,7 @@ class BoardTest(unittest.TestCase):
                 "date_posted": 1000 - i,
                 "url": f"https://example.org/jobs/{i}",
             }
-            for i in range(100)
+            for i in range(500)
         ]
         get.return_value.json.return_value = roles + [
             {**roles[-1], "url": f"https://jobs.ashbyhq.com/team/{i}", "active": i > 0}
@@ -194,8 +194,8 @@ class BoardTest(unittest.TestCase):
         ]
         jobs = catalog._fetch("Simplify", catalog.FEEDS["Simplify"])
         get.assert_called_once()
-        self.assertEqual(len(jobs), 140)
-        self.assertEqual(jobs[100]["url"], "https://jobs.ashbyhq.com/team/1")
+        self.assertEqual(len(jobs), 540)
+        self.assertEqual(jobs[500]["url"], "https://jobs.ashbyhq.com/team/1")
         self.assertEqual(jobs[-1]["source"], "Simplify")
 
     def test_ashby(self):
@@ -207,7 +207,7 @@ class BoardTest(unittest.TestCase):
                 "publishedAt": 1000 + i,
                 "descriptionHtml": "<p>Skills</p><script>no</script><p>Go</p>",
             }
-            for i in range(45)
+            for i in range(125)
         ]
         rows.extend(
             [
@@ -222,8 +222,8 @@ class BoardTest(unittest.TestCase):
             ]
         )
         jobs, _ = self.fetch("Ashby/linear", {"jobs": rows})
-        self.assertEqual(len(jobs), 40)
-        self.assertEqual(jobs[0]["title"], "Role 44")
+        self.assertEqual(len(jobs), 120)
+        self.assertEqual(jobs[0]["title"], "Role 124")
         self.assertEqual(jobs[0]["company"], "Linear")
         self.assertTrue(jobs[0]["remote"])
         self.assertEqual(jobs[0]["snippet"], "Skills\nGo")
@@ -536,8 +536,29 @@ class RefreshTest(unittest.TestCase):
             patch.dict(catalog.FEEDS, feeds, clear=True),
             patch("lib.boards.requests.get", side_effect=respond) as send,
         ):
-            self.assertEqual(catalog.refresh_catalog(Mock()), 2)
-            self.assertEqual(catalog.refresh_catalog(Mock()), 2)
+            stats = {}
+            self.assertEqual(catalog.refresh_catalog(Mock(), stats=stats), 2)
+            self.assertEqual(
+                stats,
+                {
+                    "total": 3,
+                    "refreshed": 2,
+                    "cached": 0,
+                    "unavailable": 1,
+                    "returned": 1,
+                },
+            )
+            self.assertEqual(catalog.refresh_catalog(Mock(), stats=stats), 2)
+            self.assertEqual(
+                stats,
+                {
+                    "total": 3,
+                    "refreshed": 0,
+                    "cached": 2,
+                    "unavailable": 1,
+                    "returned": 0,
+                },
+            )
             self.assertEqual(send.call_count, 3)
             self.assertEqual(catalog.refresh_catalog(Mock(), force=True), 2)
             self.assertEqual(send.call_count, 5)

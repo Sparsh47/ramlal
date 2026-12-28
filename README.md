@@ -60,12 +60,18 @@ The local scorer weighs recognized skills, role and description overlap and stat
 
 ## Sync and integrations
 
-FastAPI runs the durable queue and checks for daily work once a minute. Set `RAMLAL_SYNC_INTERVAL_HOURS` to 1–8760 hours, default 24, or 0 to disable scheduling. Use **Sync jobs** to refresh the catalog and score the current account. Run `.venv/bin/python main.py --sync` to force a shared fetch and score all onboarded accounts from the CLI. Scheduled and profile syncs reuse each source for an hour. Manual sync requests fresh listings subject to provider cooldowns and ongoing fetches. Remotive is limited to one request every six hours, including forced syncs. Feed workers use independent leases, bounded retries, provider cooldowns and a 24-second fetch deadline across six workers. Previously ingested listings survive a failed fetch. Server-sent events deliver per-account progress. Manual sync displays new matches automatically. Background updates wait for an explicit click.
+Each signed-in, onboarded workspace syncs once when the board opens. Concurrent tabs join an existing run. Initial onboarding already queues a sync. The full-screen progress view includes a memory game and can be minimized with **Run in background** or Escape. Opening and manual syncs show results automatically. Other background updates wait for an explicit click.
+
+**Sync details** in the footer shows the catalog volume, new catalog entries over 24 hours, feed outcomes, screening exclusions and last recorded scheduled or CLI run. An exclusion is attributed to the first failed check. The scanned count includes previously seen jobs. The goal is **20 unique first-time recommendations per account in a rolling 24 hours**. New matches can include previously posted jobs. The daily count records deliveries even if a job is later dismissed or preferences change. Existing matches at upgrade have an unknown first delivery date and do not count toward the goal. **Filters → Matched in the last 24h** shows current matches by delivery date. **Date posted** uses the public listing date when available.
+
+FastAPI checks the durable queue on startup and checks for due accounts once a minute. Set `RAMLAL_SYNC_INTERVAL_HOURS` to 1–8760 hours (default 24) or 0 to disable the built-in timer. Below goal, the timer uses the shorter of four hours and the configured interval. A failed sync backs off for 15 minutes. A scheduled run with zero available sources can retry after an hour. Profile edits and board opens do not postpone the scheduled fetch. Reaching 20 never caps recommendations. Supply varies with postings and filters, and the score and experience checks apply even below goal.
+
+Board opens, scheduled runs and profile edits reuse feeds for an hour. **Sync jobs** requests fresh listings, subject to cooldowns and ongoing fetches. Remotive is limited to one request every six hours. Run `.venv/bin/python main.py --sync` for a shared fetch and scoring across onboarded accounts. Feed workers use independent leases, bounded retries and a 24-second fetch budget across six workers. Missed boards get priority on a subsequent run. A failed feed keeps previously ingested listings. Server-sent events and polling deliver per-account progress.
 
 | Integration | Choice and fallback |
 | --- | --- |
-| Arbeitnow, GitLab Greenhouse, Simplify | Direct public JSON avoids browser rendering and API keys. Allow `www.arbeitnow.com`, `boards-api.greenhouse.io` and `raw.githubusercontent.com`. Each feed can succeed independently. The Simplify new-grad and internship archives each contribute up to 100 recent active listings and 40 additional Ashby links from the same download. The inbox labels these links **Ashby via Simplify** until a direct board provides details. |
-| Remotive and Jobicy | The free public remote job feeds at `remotive.com` and `jobicy.com` supply up to 50 listings each. Cards attribute the source and link to its listing. |
+| Arbeitnow, GitLab Greenhouse, Simplify | Direct public JSON avoids browser rendering and API keys. Allow `www.arbeitnow.com`, `boards-api.greenhouse.io` and `raw.githubusercontent.com`. Each feed can succeed independently. The Simplify new-grad and internship archives each contribute up to 500 recent active listings and 40 additional Ashby links from the same download. The inbox labels these links **Ashby via Simplify** until a direct board provides details. |
+| Remotive and Jobicy | The free public remote job feeds at `remotive.com` and `jobicy.com` supply up to 100 listings each. Cards attribute the source and link to its listing. |
 | Ashby, Greenhouse, Lever | Public posting APIs provide full descriptions in a single board request. Allow `api.ashbyhq.com`, `boards-api.greenhouse.io` and `api.lever.co`. |
 | Workday, SmartRecruiters | Use the employer portal’s public listing search and the public postings API at `api.smartrecruiters.com`. Allow the configured Workday hosts, initially `nvidia.wd5.myworkdayjobs.com` and `adobe.wd5.myworkdayjobs.com`. Coverage depends on each portal. These summaries can lack full descriptions, so matching uses available fields. |
 | Wellfound role page | The shared sync checks the public role page on `wellfound.com` after checking robots.txt. It reads structured job data and public job cards without signing in. It skips the page if access is restricted. |
@@ -85,12 +91,12 @@ After deployment, previously imported matches from excluded sources disappear fr
 
 ### Configure shared discovery
 
-The default sync checks the public feeds above and these employer boards. It takes up to 40 listings per added board, sorted by publication date when available. Workday uses the first page of 20. These are selected employers, not an index of every company using each platform.
+The default sync checks the public feeds above and these employer boards. It takes up to 120 listings per added board, sorted by publication date when available. Workday uses the first page of 20 and SmartRecruiters returns up to 40. These are selected employers, not an index of every company using each platform.
 
 | Provider | Default employer identifiers |
 | --- | --- |
-| Ashby | `linear`, `ramp`, `handshake`, `notion`, `snowflake`, `cerebras`, `nooks`, `ema`, `applied`, `shield` |
-| Greenhouse | `cloudflare`, `figma`, plus the original `gitlab` feed |
+| Ashby | `linear`, `ramp`, `handshake`, `notion`, `snowflake`, `cerebras`, `nooks`, `ema`, `applied`, `shield`, `openai`, `posthog`, `supabase`, `deel`, `perplexity`, `replit`, `cursor`, `elevenlabs` |
+| Greenhouse | `cloudflare`, `figma`, `stripe`, `databricks`, `coinbase`, `mongodb`, `rubrik`, `phonepe`, `razorpaysoftwareprivatelimited`, `postman`, `airbnb`, `datadog`, `pinterest`, `dropbox`, `okta`, `twilio`, plus the original `gitlab` feed |
 | Lever | `spotify`, `zoox` |
 | SmartRecruiters | `Visa`, `BoschGroup` |
 | Workday | `nvidia.wd5/NVIDIAExternalCareerSite`, `adobe.wd5/external_experienced` |

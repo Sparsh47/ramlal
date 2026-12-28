@@ -41,8 +41,8 @@ FEEDS: dict[str, str | Board] = {
         "dev/.github/scripts/listings.json"
     ),
     "Wellfound": os.getenv("RAMLAL_WELLFOUND_ROLE", "software-engineer").strip(),
-    "Remotive": "https://remotive.com/api/remote-jobs?limit=50",
-    "Jobicy": "https://jobicy.com/api/v2/remote-jobs?count=50",
+    "Remotive": "https://remotive.com/api/remote-jobs?limit=100",
+    "Jobicy": "https://jobicy.com/api/v2/remote-jobs?count=100",
     **configured_boards(),
 }
 
@@ -190,10 +190,10 @@ def _original_rows(source: str, url: str) -> list:
         # are offline. Keep attribution so direct jobs can enrich the same URL.
         ashby = [
             row
-            for row in rows[100:]
+            for row in rows[500:]
             if _text(row.get("url")).startswith("https://jobs.ashbyhq.com/")
         ]
-        rows = rows[:100] + ashby[:40]
+        rows = rows[:500] + ashby[:40]
     return rows
 
 
@@ -234,7 +234,7 @@ def _fetch(source: str, feed: str | Board) -> list[dict]:
                 excluded = True
                 continue
             jobs.append(job)
-            if isinstance(feed, Board) and source != "GitLab" and len(jobs) >= 40:
+            if isinstance(feed, Board) and source != "GitLab" and len(jobs) >= 120:
                 break
     if not jobs and not excluded:
         raise ValueError("No valid job listings")
@@ -301,6 +301,7 @@ def _claim_feeds(started: datetime, lease_until: datetime, force: bool):
     """Claim each due source once, without holding a connection during I/O."""
     owned, waiting, cached = [], set(), {}
     cutoff = started if force else started - timedelta(hours=1)
+    last_success = {}
     with SessionLocal.begin() as db:
         db.execute(
             insert(FeedState).on_conflict_do_nothing(),
@@ -328,9 +329,10 @@ def _claim_feeds(started: datetime, lease_until: datetime, force: bool):
             else:
                 state.lease_until = lease_until
                 owned.append(state.source)
-    # Give established feeds a slot even if many extra boards have been configured.
+                last_success[state.source] = state.refreshed_at or datetime.min
+    # Give missed boards priority on the next run, even on repeated forced syncs.
     order = {name: i for i, name in enumerate(FEEDS)}
-    owned.sort(key=order.__getitem__)
+    owned.sort(key=lambda name: (last_success[name], order[name]))
     return owned, waiting, cached
 
 
@@ -359,7 +361,9 @@ def publish_feed(db, source, lease_until, jobs, retry_at):
     return retry_at is None
 
 
-def refresh_catalog(progress, force: bool = False, *, publish=_publish) -> int:
+def refresh_catalog(
+    progress, force: bool = False, *, publish=_publish, stats=None
+) -> int:
     """Report on the caller thread. Every source can fail independently."""
     started = utc_now()
     deadline = time.monotonic() + _BATCH_SECONDS
@@ -370,11 +374,17 @@ def refresh_catalog(progress, force: bool = False, *, publish=_publish) -> int:
         for source in owned
     }
     completed = successful = 0
+    if stats is not None:
+        stats.update(
+            total=len(FEEDS), refreshed=0, cached=sum(cached.values()), returned=0
+        )
 
     def report(source, ok, detail):
         nonlocal completed, successful
         completed += 1
         successful += int(ok)
+        if stats is not None and ok and source not in cached:
+            stats["refreshed"] += 1
         feed = FEEDS[source]
         label = (
             feed.provider if isinstance(feed, Board) and not feed.company else source
@@ -386,7 +396,9 @@ def refresh_catalog(progress, force: bool = False, *, publish=_publish) -> int:
 
     while pending or waiting:
         remaining = deadline - time.monotonic()
-        if remaining <= 0:
+        # Database writes for a large feed can span the deadline. Drain
+        # responses already in hand before marking outstanding requests late.
+        if remaining <= 0 and not any(f.done() for f in pending):
             break
         if pending:
             done, _ = wait(
@@ -403,6 +415,8 @@ def refresh_catalog(progress, force: bool = False, *, publish=_publish) -> int:
                     log.debug("Job feed failed", exc_info=True)
                     jobs, retry_at = [], utc_now() + _COOLDOWN
                 ok = publish(source, lease_until, jobs, retry_at)
+                if stats is not None and ok:
+                    stats["returned"] += len(jobs)
                 report(source, ok, f"{len(jobs)} jobs" if ok else "unavailable")
         else:
             time.sleep(min(remaining, 0.3))
@@ -425,4 +439,6 @@ def refresh_catalog(progress, force: bool = False, *, publish=_publish) -> int:
         report(source, False, "timed out")
     for source in waiting:
         report(source, False, "still refreshing")
+    if stats is not None:
+        stats["unavailable"] = len(FEEDS) - successful
     return successful

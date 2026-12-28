@@ -70,3 +70,13 @@ test('inbox cutoff excludes 7 even for old recommendations or cleared filters', 
   assert.ok(inboxEligible({ score: 7.1, recommended: true }))
   assert.equal(inboxEligible({ score: 9.9, recommended: false }), false)
 })
+
+test('recent matches use first delivery rather than the public posting date', () => {
+  const now = Date.parse('2026-07-20T00:00:00Z')
+  const filters = { ...clearFilters, recentMatches: true }
+  const old = '2026-07-18T23:59:59Z'
+  const recent = '2026-07-19T13:00:00Z'
+  assert.equal(matchesDetails({ delivered_at: recent, posted_at: old }, filters, now), true)
+  assert.equal(matchesDetails({ delivered_at: old, posted_at: recent }, filters, now), false)
+  assert.equal(matchesDetails({ delivered_at: null }, filters, now), false)
+})

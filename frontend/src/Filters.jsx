@@ -64,7 +64,10 @@ export function Filters({ inbox, jobs, filters, setFilters, settings, change, on
         notify('That filter name is already in use')
         return
       }
-      change({ presets: [...presets, { name: title, filters: draft }] })
+      // Older backend releases validate saved preset keys strictly.
+      const filters = { ...draft }
+      if (!filters.recentMatches) delete filters.recentMatches
+      change({ presets: [...presets, { name: title, filters }] })
     }
     apply(draft)
   }
@@ -128,6 +131,9 @@ export function Filters({ inbox, jobs, filters, setFilters, settings, change, on
       </Field>
       <div className="job-filter-row">Remote only
         <Toggle label="Remote only" checked={draft.remote} onToggle={remote => edit({ remote })} />
+      </div>
+      <div className="job-filter-row">Matched in the last 24h
+        <Toggle label="Matched in the last 24h" checked={draft.recentMatches} onToggle={recentMatches => edit({ recentMatches })} />
       </div>
       <div className="job-filter-row">Hide stale jobs and reposts
         <Toggle label="Hide stale jobs and reposts" checked={draft.fresh} onToggle={fresh => edit({ fresh })} />

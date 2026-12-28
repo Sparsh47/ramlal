@@ -30,3 +30,72 @@
   .sync-caption span { order: 3; flex-basis: 100%; }
   .sync-caption span:empty { display: none; }
 }
+
+.sync-screen, .sync-report {
+  position: fixed; inset: 0; color: var(--text); font: inherit; font-size: 14px;
+  background: var(--panel); padding: 0; border: none; max-width: none; overflow: auto;
+}
+.sync-screen[open] {
+  display: flex; flex-direction: column; height: 100dvh; max-height: none; width: 100%; margin: 0;
+  background: radial-gradient(ellipse at 50% 40%, var(--tint), transparent 68%), var(--bg);
+}
+.sync-screen header, .sync-report header, .pair-header, .sync-meta, .sync-stage {
+  display: flex; justify-content: space-between; align-items: center; gap: 10px;
+}
+.sync-screen header { padding: 24px clamp(18px, 3vw, 54px); }
+.sync-screen .sync-min, .sync-screen .pair-reset {
+  padding: 9px 14px; border-radius: 10px; color: var(--body); background: var(--panel);
+  border: 1px solid var(--line); font-size: 13px; font-weight: 550;
+}
+.sync-screen .sync-min:hover, .sync-screen .pair-reset:hover { background: var(--subtle); }
+.sync-center { width: min(460px, 92%); margin: auto; padding: 18px 0 clamp(24px, 9vh, 110px); }
+.sync-stage { justify-content: flex-start; font-size: 12px; font-weight: 650; text-transform: uppercase; letter-spacing: .1em; color: var(--active); }
+.sync-stage .sync-orbit { background: var(--panel); width: 42px; height: 42px; flex-basis: 42px; }
+.sync-center h2 { font-size: clamp(24px, 5.8vw, 36px); font-weight: 660; letter-spacing: -.05em; margin: 12px 0; }
+.sync-meta { color: var(--body); font-size: 14px; margin-bottom: 12px; }
+.sync-meta span { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+.sync-meta b { font-variant-numeric: tabular-nums; font-weight: 600; flex-shrink: 0; }
+.sync-center .sync-track { height: 8px; }
+.pair-game {
+  margin-top: clamp(24px, 6vh, 52px); border: 1px solid var(--line); background: var(--panel);
+  border-radius: 22px; padding: clamp(16px, 4vw, 24px); box-shadow: 0 15px 44px #15182309, 0 2px 5px #15182305;
+}
+.pair-header { margin-bottom: 20px; }
+.pair-header h3 { font-size: 17px; font-weight: 630; letter-spacing: -.03em; }
+.pair-header p { font-size: 13px; color: var(--muted); margin-top: 4px; }
+.sync-screen .pair-reset { font-size: 12px; white-space: nowrap; padding: 8px 10px; }
+.pair-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: clamp(7px, 2vw, 12px); }
+.sync-screen .pair-card {
+  aspect-ratio: 1.15; position: relative; border: 1px solid var(--line); background: var(--bg);
+  border-radius: 13px; box-shadow: 0 3px 0 var(--line); font-size: 24px; font-weight: 600;
+  color: color-mix(in srgb, var(--muted) 75%, var(--line)); transition: transform .15s ease, background .18s ease;
+}
+.sync-screen .pair-card[data-face="false"]:hover { color: var(--active); transform: translateY(-2px); border-color: var(--accent); }
+.sync-screen .pair-card[data-face="true"] { color: var(--active); background: var(--tint); border-color: currentColor; }
+.sync-screen .pair-card[data-matched="true"] { color: var(--green); background: var(--green-soft); border-color: transparent; box-shadow: none; }
+.pair-tick { position: absolute; top: 7%; right: 7%; }
+.sync-summary { margin-right: auto; margin-left: 16px; }
+.sync-summary b, .sync-report .sync-daily button { color: var(--active); font-weight: 580; }
+.sync-report { margin: auto; max-height: 90dvh; width: min(440px, 94%); border-radius: 18px; }
+.sync-report::backdrop { background: #12172280; }
+.sync-report section { padding: 24px; }
+.sync-report h2 { font-size: 20px; letter-spacing: -.04em; }
+.sync-report .sync-daily { background: var(--tint); padding: 16px; border-radius: 12px; margin-top: 18px; }
+.sync-report .sync-daily button { display: flex; align-items: center; gap: 6px; margin-top: 12px; font-size: 13px; }
+.sync-report p { margin-top: 5px; color: var(--body); font-size: 13px; }
+.sync-report h3 { font-size: 14px; margin-top: 20px; }
+.sync-report dl { margin: 12px 0 0; font-size: 13px; }
+.sync-report dl div { display: flex; justify-content: space-between; padding: 6px 0; border-top: 1px solid var(--line); }
+.sync-report dd { font-weight: 570; font-variant-numeric: tabular-nums; }
+@media (max-width: 520px) {
+  .sync-screen header { padding: 16px; }
+  .sync-screen .sync-min { padding: 10px; font-size: 12px; }
+  .sync-meta { font-size: 12px; }
+  .pair-header { min-height: 62px; }
+  .pair-game { padding: 14px 12px 18px; }
+  .sync-summary { margin: 0 0 0 6px; }
+  .sync-screen .pair-card { aspect-ratio: .95; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sync-orbit::after, .sync-track i, .sync-skeletons i { animation: none !important; }
+}

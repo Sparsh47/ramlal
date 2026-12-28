@@ -6,7 +6,7 @@ export function inboxEligible(job) {
 
 export const clearFilters = {
   query: '', status: '', location: '', remote: false, minScore: 0, days: 0, from: '', to: '',
-  boards: [], visa: '', pay: '', amount: '', currency: 'USD', period: 'year', employment: '', fresh: false,
+  boards: [], visa: '', pay: '', amount: '', currency: 'USD', period: 'year', employment: '', fresh: false, recentMatches: false,
 }
 
 export function normalizeFilters(values) {
@@ -88,7 +88,8 @@ export function jobFacts(job) {
   return facts.get(job)
 }
 
-export function matchesDetails(job, filters) {
+export function matchesDetails(job, filters, now = Date.now()) {
+  if (filters.recentMatches && !(Date.parse(job.delivered_at) >= now - 86400000)) return false
   const info = jobFacts(job)
   if (filters.boards.length && !info.boards.some(name => filters.boards.includes(name))) return false
   if (filters.visa && info.visa !== filters.visa) return false

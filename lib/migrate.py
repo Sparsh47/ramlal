@@ -6,6 +6,7 @@ from sqlalchemy import inspect, text
 
 from lib.db import Base, engine
 from lib.models import (
+    Delivery,
     FeedState,
     Listing,
     ListingAlias,
@@ -36,7 +37,7 @@ def migrate(direction: str = "up") -> None:
         version = conn.scalar(
             text("SELECT coalesce(max(version), 0) FROM ramlal_migrations")
         )
-        if version > 4:
+        if version > 5:
             raise RuntimeError("The database uses a newer workspace schema")
         if direction == "up" and version == 0:
             # Refuse to take ownership of unrelated preexisting tables.
@@ -65,8 +66,22 @@ def migrate(direction: str = "up") -> None:
             conn.execute(text("INSERT INTO ramlal_migrations (version) VALUES (3)"))
         if direction == "up" and version < 4:
             conn.execute(text("INSERT INTO ramlal_migrations (version) VALUES (4)"))
+        if direction == "up" and version < 5:
+            Delivery.__table__.create(bind=conn, checkfirst=True)
+            # Historical first-delivery dates are unknown. Do not credit them today.
+            conn.execute(
+                text("""
+                INSERT INTO deliveries (user_id, job_id, url)
+                SELECT m.user_id, m.job_id, l.url FROM matches m
+                JOIN listings l ON m.job_id = l.id
+                ON CONFLICT DO NOTHING
+            """)
+            )
+            conn.execute(text("INSERT INTO ramlal_migrations (version) VALUES (5)"))
         if direction != "up":
             target = max(version - 1, 0) if direction == "down-one" else 0
+            if target < 5 <= version:
+                Delivery.__table__.drop(bind=conn)
             if target < 4 <= version:
                 conn.execute(text("ALTER TABLE listings DROP COLUMN active"))
             if target < 3 <= version:

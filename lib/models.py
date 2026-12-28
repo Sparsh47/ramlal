@@ -152,3 +152,22 @@ class ListingAlias(Base):
     )
     source: Mapped[str]
     posted_at: Mapped[datetime | None]
+
+
+class Delivery(Base):
+    """First recommendation, independent of rescreening and catalog rebuilds."""
+
+    __tablename__ = "deliveries"
+    __table_args__ = (
+        UniqueConstraint("user_id", "job_id"),
+        Index("ix_deliveries_user_first", "user_id", "first_at"),
+    )
+
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    url: Mapped[str] = mapped_column(primary_key=True)
+    # An ordinary rescan can rotate links. A rebuild can replace listing IDs.
+    # Keep both identifiers even if the original listing is removed.
+    job_id: Mapped[int]
+    first_at: Mapped[datetime | None]
