@@ -102,7 +102,7 @@ def _same_opening(listing, job, aliases, batch_urls, now):
     return all(urlsplit(alias.url).hostname != host for alias in aliases)
 
 
-def merge_listings(db, jobs):
+def merge_listings(db, jobs, *, historical=False):
     """Serialize short catalog writes only. Fetching happens outside this lock."""
     batch = {}
     for job in jobs:
@@ -163,10 +163,16 @@ def merge_listings(db, jobs):
         posted = job.get("posted_at")
         source = job["source"]
         if not listing:
-            listing = Listing(**job, last_seen_at=now, reposts=0)
+            listing = Listing(
+                **job, last_seen_at=job["date_found"] if historical else now, reposts=0
+            )
             db.add(listing)
             if digest:
                 by_digest[digest].append(listing)
+        elif historical:
+            # A stored snippet is not a new observation. Never refresh the age,
+            # reactivate, or overwrite a richer direct posting with an archive.
+            pass
         else:
             alias = seen.get(url)
             same_source = listing.source == source
@@ -202,8 +208,14 @@ def merge_listings(db, jobs):
             primary = same_url and (
                 same_source or listing.source == "Legacy" or employer_detail
             )
+            # A search snippet may omit requirements present in the full job.
+            shorter_summary = (
+                same_source
+                and source in {"LinkedIn", "Wellfound"}
+                and len(job.get("snippet") or "") < len(listing.snippet or "")
+            )
             if (
-                primary
+                (primary and not shorter_summary)
                 or repost
                 or (job.get("auto_apply_ready") and not listing.auto_apply_ready)
             ):

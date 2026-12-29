@@ -16,6 +16,7 @@ from lib.catalog import refresh_catalog
 from lib.db import SessionLocal, engine, utc_now
 from lib.matching import SCORE_CUTOFF, prepare_feedback, prepare_resumes, recommendation
 from lib.models import Delivery, Listing, Match, Resume, SyncRun, User
+from lib.social import backfill_social, public_listings
 
 logger = logging.getLogger(__name__)
 
@@ -108,10 +109,14 @@ def _recommendations(
     excluded,
     *,
     total,
+    social=None,
 ):
     progress(0, total, f"Checking {total} jobs against your résumé")
     rows = []
     for index, listing in enumerate(jobs, 1):
+        counts = social.get(listing.source) if social else None
+        if counts is not None:
+            counts["checked"] += 1
         if listing.fee_gated:
             excluded["payment"] += 1
         else:
@@ -119,6 +124,8 @@ def _recommendations(
                 listing, resumes, preferences, revision, feedback, excluded=excluded
             )
             if match:
+                if counts is not None:
+                    counts["qualified"] += 1
                 rows.append(dict(user_id=user_id, job_id=listing.id, **match))
         if index % max(25, total // 60) == 0 or index == total:
             progress(
@@ -212,7 +219,12 @@ def score_account(user_id, revision, progress, fetch=True, manual=False, *, stat
         sources = refresh_catalog(progress, force=manual, stats=feeds)
     else:
         sources = feeds.get("refreshed")
+    with SessionLocal.begin() as db:
+        backfill_social(db)
     excluded = Counter()
+    stats["social"] = {
+        site: {"checked": 0, "qualified": 0} for site in ("LinkedIn", "Wellfound")
+    }
     with SessionLocal() as db:
         total, recent = db.execute(
             select(
@@ -236,6 +248,7 @@ def score_account(user_id, revision, progress, fetch=True, manual=False, *, stat
             progress,
             excluded,
             total=total,
+            social=stats["social"],
         )
     checked = len(rows) + sum(excluded.values())
     stats["excluded"] = dict(excluded)
@@ -343,7 +356,7 @@ def _execute(run_id, fetch):
                 user_id,
                 revision,
                 report,
-                fetch,
+                fetch and result["trigger"] != "search",
                 metadata.get("manual", False),
                 stats=result,
             )
@@ -555,6 +568,30 @@ async def lifespan(app):
         await worker
 
 
+def publish_search_results(results):
+    """Piggyback on the existing cron. The web worker scores each account locally."""
+    from lib.dedup import merge_listings
+    from lib.migrate import migrate
+
+    jobs = public_listings(results)
+    if not jobs:
+        return
+    migrate()
+    with SessionLocal.begin() as db:
+        merge_listings(db, jobs)
+    # Acquire account locks only after releasing the catalog write lock.
+    with SessionLocal.begin() as db:
+        users = db.scalars(
+            select(User).where(User.onboarded).order_by(User.id).with_for_update()
+        )
+        for user in users:
+            enqueue(db, user, trigger="search")
+    print(
+        f"Shared public search results · {dict(Counter(job['source'] for job in jobs))}",
+        flush=True,
+    )
+
+
 def sync_all():
     from lib.migrate import migrate
 
@@ -577,6 +614,11 @@ def sync_all():
             run = db.get(SyncRun, run_id)
             if run:
                 print(f"Sync {run.id} · {run.status} · {run.message}", flush=True)
+                for board, counts in run.results.get("social", {}).items():
+                    print(
+                        f"{board} · {counts['checked']} checked · {counts['qualified']} qualified",
+                        flush=True,
+                    )
                 failed |= run.status == "failed" or (created and run.status == "queued")
     if failed:
         raise RuntimeError("Some account syncs did not finish. Check the worker logs.")

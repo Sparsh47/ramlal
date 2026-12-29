@@ -4,7 +4,7 @@ import logging
 import os
 import sys
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 # ── Fix import paths so cron can find lib/ and config/ ───────────────────────
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -24,7 +24,7 @@ RESUME_PATH = os.path.join(BASE_DIR, "resume.pdf")
 
 def log(msg: str):
     """Print with a UTC timestamp prefix — makes cron.log easy to read."""
-    print(f"[{datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S')} UTC] {msg}", flush=True)
+    print(f"[{datetime.now(UTC).strftime('%Y-%m-%d %H:%M:%S')} UTC] {msg}", flush=True)
 
 
 def check_env():
@@ -43,7 +43,20 @@ def check_env():
 
 
 def run():
-    start = datetime.now(timezone.utc)
+    # Reuse the public hits even if the legacy scorer rejects them or is offline.
+    # No additional search, résumé parsing or LLM requests for other accounts.
+    discovered = {}
+    try:
+        _legacy_run(discovered)
+    finally:
+        if discovered:
+            from lib.sync import publish_search_results
+
+            publish_search_results(discovered.values())
+
+
+def _legacy_run(discovered):
+    start = datetime.now(UTC)
     log("=" * 60)
     log("Ramlal cron job started")
     log("=" * 60)
@@ -83,6 +96,7 @@ def run():
                 if requires_payment("Legacy", job["url"], job.get("snippet") or ""):
                     continue
                 if job["url"] not in seen_urls:
+                    discovered[job["url"]] = job.copy()
                     seen_urls.add(job["url"])
                     all_jobs.append(job)
                     new_for_query += 1
@@ -133,7 +147,9 @@ def run():
             fetched = fetch_result["fetch_success"]
             if fetched:
                 if requires_payment("Legacy", job["url"], fetch_result["content"]):
+                    discovered.pop(job["url"], None)
                     continue
+                discovered[job["url"]]["snippet"] = fetch_result["content"]
                 job["snippet"] = fetch_result["content"][:3000]
                 rescored = score_job(job, resume_data)
                 rescored["auto_apply_ready"] = True
@@ -176,7 +192,7 @@ def run():
 
 
 def _print_summary(start: datetime, found: int, phase1: int, saved: int):
-    elapsed = (datetime.now(timezone.utc) - start).seconds
+    elapsed = (datetime.now(UTC) - start).seconds
     mins, secs = divmod(elapsed, 60)
     log("=" * 60)
     log(f"Run complete in {mins}m {secs}s")

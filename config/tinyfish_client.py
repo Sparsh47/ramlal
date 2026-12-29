@@ -10,6 +10,8 @@ import requests
 import trafilatura
 from dotenv import load_dotenv
 
+from lib.job_access import payment_flag
+
 load_dotenv()
 
 TINYFISH_API_KEY = os.getenv("TINYFISH_API_KEY")
@@ -41,6 +43,8 @@ def normalize_url(url: str) -> str:
         return ""
     if host == "linkedin.com" or re.fullmatch(r"[a-z]{2}\.linkedin\.com", host):
         host = "www.linkedin.com"
+    if host == "www.wellfound.com":
+        host = "wellfound.com"
     if host == "job-boards.greenhouse.io":
         host = "boards.greenhouse.io"
     if host not in _LISTING_PATHS:
@@ -90,7 +94,7 @@ def search_jobs(query: str, num_results: int = 5) -> list[dict]:
             error = f"TinyFish search failed ({type(exc).__name__})"
             continue
         for item in data["results"]:
-            if not isinstance(item, dict):
+            if not isinstance(item, dict) or payment_flag(item):
                 continue
             url = normalize_url(item.get("url") or "")
             if url in results or not is_individual_listing(url):

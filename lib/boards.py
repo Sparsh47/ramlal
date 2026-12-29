@@ -276,10 +276,8 @@ def _pay(row):
     return _str(row.get("salaryDescriptionPlain"))
 
 
-def _search_result(provider: str, row: dict) -> dict | None:
+def search_result(provider: str, row: dict) -> dict | None:
     raw = _str(row.get("url"))
-    if urlsplit(raw).hostname == "www.wellfound.com":
-        raw = urlsplit(raw)._replace(netloc="wellfound.com").geturl()
     url = normalize_url(raw)
     host = _SEARCH[provider].partition("/")[0]
     if urlsplit(url).hostname != host or not is_individual_listing(url):
@@ -291,17 +289,27 @@ def _search_result(provider: str, row: dict) -> dict | None:
         flags=re.IGNORECASE,
     )
     company, location = "", ""
-    if provider == "LinkedIn" and " hiring " in title:
-        company, title = title.split(" hiring ", 1)
-        title, _, location = title.partition(" in ")
+    hiring = re.split(
+        r"\s+is hiring\s+|\s+hiring\s+", title, maxsplit=1, flags=re.IGNORECASE
+    )
+    if provider == "LinkedIn" and len(hiring) == 2:
+        company, title = hiring
+        if " in " in title:
+            title, _, location = title.rpartition(" in ")
     elif " at " in title:
         title, company = title.rsplit(" at ", 1)
         company, _, location = company.partition(" • ")
+    company = company.strip() or _str(row.get("company"))
+    metadata = f"{title} {location}"
+    remote = bool(re.search(r"\bremote\b", metadata, re.IGNORECASE)) and not re.search(
+        r"\b(?:not |non[- ]|no )remote\b", metadata, re.IGNORECASE
+    )
     return {
         "title": title,
         "company_name": company or "Company undisclosed",
         "url": url,
         "location": location,
+        "remote": remote,
         "description": row.get("content"),
         "created_at": row.get("publishedDate"),
     }
@@ -325,7 +333,7 @@ def _adapt(board: Board, row: dict, now: datetime) -> dict | None:
     if provider in _POSTS:
         return _post_result(provider, row)
     if provider in _SEARCH:
-        return _search_result(provider, row)
+        return search_result(provider, row)
     job: dict = {"title": row.get("title"), "company_name": board.company}
     if provider == "Ashby":
         if row.get("isListed") is False:

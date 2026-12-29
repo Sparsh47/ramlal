@@ -50,7 +50,9 @@ Each sync estimates total work experience separately for each résumé. **Profil
 
 Only jobs scoring **above 7.0 out of 10** after feedback and rounding qualify for the inbox. A 7.0 is excluded and 7.1 qualifies. The minimum score control can narrow the results further. Clearing filters always restores the same cutoff. Saved jobs and application history stay accessible separately.
 
-Public jobs are fetched into a shared catalog without sending personal information to the boards. The server screens matches locally before adding recommendations. It checks target roles, work arrangement, on-site location, dealbreakers and résumé evidence. To see internships when you specify roles, include a target such as `Software engineering internship`. The first recognized required experience minimum or range takes priority. The parser skips common preferred or optional wording. When years are missing, it estimates from seniority and early-career feed labels. Junior, graduate and intern roles default to 0–2 years, mid-level to 2+ years, senior to 4+ years and staff or principal to 7+ years. These assumptions may differ from employer expectations.
+Public jobs are fetched into a shared catalog without sending personal information to the boards. The server screens matches locally before adding recommendations. It checks target roles, work arrangement, on-site location, dealbreakers and résumé evidence. To see internships when you specify roles, include a target such as `Software engineering internship`. A technical stack can clarify a role. For example, a frontend search can match a React.js engineer or a software engineer whose posting mentions React. An explicit backend title still takes precedence.
+
+The first recognized required experience minimum or range takes priority. The parser skips common optional qualifications, employer history and leave benefits. When years are missing, new graduate and intern roles default to 0–2 years, mid-level to 2+ years, senior to 4+ years and staff or principal to 7+ years. A junior title or inclusion in the Simplify archive alone imposes no upper limit. These estimates may differ from employer expectations.
 
 When the résumé has no readable dates or stated experience, jobs with a positive minimum are withheld. Roles without a recognized minimum can appear if there is relevant evidence. The best eligible résumé supplies the score. **Match analysis** shows both the estimate and available job requirements. A profile update triggers a new check. Saved jobs and applications stay in **Saved** and **Pipeline** even if they no longer qualify. The submission agent skips jobs outside the current recommendations.
 
@@ -111,6 +113,18 @@ Wellfound defaults to `https://wellfound.com/role/software-engineer`. Set `RAMLA
 
 To supplement Wellfound with indexed results and include indexed LinkedIn and X results, set `RAMLAL_SEARXNG_URL` to the base URL of a trusted [SearXNG](https://docs.searxng.org/) instance reachable from the backend. Enable `json` under `search.formats` and use search engines that permit your use. Set `RAMLAL_SEARCH_QUERY` to a public phrase, default `software engineer`. Each refresh issues four restricted searches covering LinkedIn jobs, Wellfound jobs, LinkedIn posts and X posts. Coverage depends on indexed results. Leave the URL blank to skip indexed search. The public Wellfound check runs independently. Existing TinyFish credentials are used only by the original CLI.
 
+### Share LinkedIn and Wellfound results from the existing daily search
+
+If Heroku Scheduler already runs `python main.py` daily, keep that one job at its current frequency. It still uses the configured TinyFish and Groq accounts and the original résumé. It now shares public LinkedIn and Wellfound job details with the catalog, including candidates that missed the original score cutoff. The web worker scores them separately for every onboarded account. The handoff makes no additional search or AI calls. Existing provider usage and plan limits still apply.
+
+After deploying the backend, run this once to refresh the feeds and include saved LinkedIn and Wellfound links from the last 30 days.
+
+```sh
+heroku run --app ramlal-api --exit-code "python main.py --sync"
+```
+
+The regular sync, including `--sync`, imports recent saved links without starting a TinyFish search. Matching uses each account's own résumé and preferences. Original scores, application status and notes stay private. Only recommendations above 7.0 qualify. The CLI output and **Sync details** show how many catalog entries from each site were checked and qualified. Those counts include previously seen listings. The daily goal counts only first-time matches.
+
 ### Rebuild generated jobs on Heroku
 
 Deploy the backend containing the rebuild command first. From an authenticated Heroku CLI, run this once to replace generated workspace jobs across all accounts.
@@ -123,7 +137,7 @@ The command fetches public listings first, respecting provider cooldowns. It rep
 
 The rebuild preserves accounts, logins, résumés, settings, tracked jobs, notes, reminders, dismissals, sync logs and the separate legacy CLI tables. Older tracked jobs stay outside recommendations until a feed returns them again and they qualify. A fresh account needs a résumé and completed preferences. Use the regular sync for scheduled updates.
 
-For Heroku Scheduler, first verify the new backend release and run `heroku run "python main.py --sync"` once. Check the per-board counts in the output. If using an external scheduler instead of the web process, schedule `python main.py --sync` and set `RAMLAL_SYNC_INTERVAL_HOURS=0`. The original `python main.py` command still writes to the separate legacy tables. A sleeping web dyno cannot run the built-in timer.
+A sleeping web dyno cannot run the built-in timer. If you want only the shared feeds on an external schedule, schedule `python main.py --sync` and set `RAMLAL_SYNC_INTERVAL_HOURS=0`. Replacing the daily `python main.py` job with this command stops fresh searches through TinyFish.
 
 ### Optional browser MCP
 
@@ -155,7 +169,7 @@ Use a local test database. The workspace tests use disposable accounts and listi
 
 ```sh
 .venv/bin/python -m lib.migrate up
-.venv/bin/python -m unittest -v test_boards test_workspace test_matching test_experience test_rebuild test_tailoring
+.venv/bin/python -m unittest -v test_boards test_workspace test_matching test_experience test_rebuild test_tailoring test_social
 .venv/bin/python test_agent_db.py
 .venv/bin/python -m pip install ruff mypy
 .venv/bin/ruff check --target-version py310 .

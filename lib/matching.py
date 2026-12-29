@@ -33,10 +33,12 @@ AutoCAD|SolidWorks|CAD|Manufacturing|Quality assurance|English|Spanish|German|Fr
 _ALIASES = {
     "js": "JavaScript",
     "reactjs": "React",
+    "react js": "React",
     "react.js": "React",
     "vue.js": "Vue",
     "nextjs": "Next.js",
     "nodejs": "Node.js",
+    "node js": "Node.js",
     "golang": "Go",
     "k8s": "Kubernetes",
     "postgres": "PostgreSQL",
@@ -84,12 +86,18 @@ def _skills(text: str) -> set[str]:
 def _terms(text: str) -> set[str]:
     text = re.sub(r"\b(front|back|full)[ -](end|stack)\b", r"\1\2", text.casefold())
     text = re.sub(r"\bengineering\b", "engineer", text)
+    text = re.sub(r"\b(react|vue)[. ]?js\b", r"\1", text)
+    text = re.sub(r"\bnode[. ]?js\b", "nodejs", text)
+    text = re.sub(r"\b(?:mern|mean) stack\b|\bmern\b", "fullstack", text)
+    text = re.sub(r"\bmachine learning\b", "ml", text)
+    text = re.sub(r"\b(?:user interface|ui) (developer|engineer)\b", r"frontend \1", text)
+    text = re.sub(r"\b(?:web|software) programmer\b", "software developer", text)
     text = re.sub(r"\b(?:swe|sde)(?=\d?\b)", "software engineer ", text)
     text = re.sub(r"\bsoftware development engineer\b", "software engineer", text)
     # Use the same title vocabulary for both sides of the comparison. Don't
     # treat a business developer as an engineer.
     text = re.sub(
-        r"\b(software|frontend|backend|fullstack|web|mobile|android|ios) (?:developer|engineer)\b",
+        r"\b(software|frontend|backend|fullstack|web|mobile|android|ios|react|nodejs|python|java|ml|ai|javascript|typescript) (?:developer|engineer)\b",
         r"\1 engineer developer", text,
     )
     return set(re.findall(r"\b(?:\w{3,}|ux|ui|ai|ml)\b", text)) - _STOP_WORDS
@@ -113,7 +121,9 @@ def prepare_resumes(resumes) -> list[ResumeEvidence]:
     for resume in resumes:
         text = _normalize(resume.text)
         if text:
-            prepared.append(ResumeEvidence(resume.id, _terms(text), _skills(text), resume_months(resume.text)))
+            skills = _skills(text)
+            terms = _terms(text) | _specialties(skills)
+            prepared.append(ResumeEvidence(resume.id, terms, skills, resume_months(resume.text)))
     return prepared
 
 
@@ -325,6 +335,9 @@ _GENERIC = {
 _TECH = {
     "python",
     "react",
+    "nodejs",
+    "typescript",
+    "javascript",
     "java",
     "backend",
     "frontend",
@@ -343,6 +356,123 @@ _TECH = {
     "sde",
     "swe",
 }
+
+
+_SPECIALTIES = {"frontend", "backend", "fullstack", "android", "ios", "mobile"}
+_FRONTEND = {"React", "Next.js", "Vue", "Angular", "Svelte"}
+_BACKEND = {"Node.js", "Django", "FastAPI", "Flask", "Rails", "Spring"}
+_CODING = (
+    _FRONTEND
+    | _BACKEND
+    | {
+        "Python",
+        "JavaScript",
+        "TypeScript",
+        "Go",
+        "Rust",
+        "Java",
+        "C++",
+        "C#",
+        "Ruby",
+        "PHP",
+        "Kotlin",
+        "Swift",
+    }
+)
+_OTHER_JOB = {
+    "manager",
+    "director",
+    "sales",
+    "presales",
+    "recruiter",
+    "recruiting",
+    "account",
+    "marketing",
+    "support",
+}
+_ENGINEERING = {"developer", "engineer"}
+
+
+def _specialties(skills):
+    areas = set()
+    if skills & _FRONTEND:
+        areas.add("frontend")
+    if skills & _BACKEND:
+        areas.add("backend")
+    if len(areas) == 2:
+        areas.add("fullstack")
+    if skills & {"React Native", "Flutter", "Android", "iOS"}:
+        areas.add("mobile")
+    return areas
+
+
+@lru_cache(maxsize=8)
+def _posting_skills(title, snippet):
+    # Only public postings. The same listing is screened, then ranked, once per account.
+    return frozenset(_skills(_normalize(f"{title} {snippet or ''}")))
+
+
+def _listing_terms(listing):
+    """A stack can clarify an ambiguous engineering title, never change occupations."""
+    title = _terms(listing.title)
+    # Domain names following a technical role aren't the occupation. Keep
+    # "Software Sales Engineer" distinct from "Software Engineer, Sales Platform".
+    if title & _OTHER_JOB and re.search(
+        r"\b(?:software|front[ -]?end|back[ -]?end|full[ -]?stack|web|mobile) (?:engineer|developer)\b",
+        listing.title,
+        re.IGNORECASE,
+    ):
+        title.difference_update(
+            {"sales", "presales", "account", "marketing", "support"}
+        )
+    technical_staff = re.search(
+        r"\bmember of (?:the )?technical staff\b", listing.title, re.IGNORECASE
+    )
+    if not (title & _ENGINEERING or technical_staff) or title & _OTHER_JOB:
+        return title
+    if title & {
+        "electrical",
+        "mechanical",
+        "civil",
+        "hardware",
+        "manufacturing",
+        "industrial",
+    }:
+        return title
+    ambiguous = technical_staff or bool(
+        title & {"product", "founding", "growth", "application", "applications"}
+    )
+    if not ambiguous and not title & _TECH:
+        return title
+    skills = _posting_skills(listing.title, listing.snippet)
+    if ambiguous and skills & _CODING:
+        title.update({"software", "engineer", "developer"})
+    if title & _TECH:
+        if not title & _SPECIALTIES or "fullstack" in title:
+            title.update(_specialties(skills))
+            if "web" in title and "ui" in title:
+                title.add("frontend")
+        # Specific stack preferences like "React developer" can be supported
+        # by the requirements of a frontend position without a brand in its title.
+        if "frontend" in title:
+            title.update(skill.casefold() for skill in skills & _FRONTEND)
+        if "backend" in title:
+            title.update(
+                skill.casefold().replace(".", "") for skill in skills & _BACKEND
+            )
+    return title
+
+
+def _target_role(wanted, offered):
+    if wanted & (_TECH | _ENGINEERING) and not wanted & _OTHER_JOB:
+        if offered & _OTHER_JOB:
+            return False
+        # A specific request such as "backend software engineer" shouldn't
+        # match every software title just because both use the word engineer.
+        focus = wanted & _SPECIALTIES
+        if focus and not focus & offered:
+            return False
+    return _related(wanted, offered)
 
 
 def _related(wanted, offered):
@@ -369,7 +499,7 @@ def eligible_resumes(listing, resumes, preferences, excluded=None):
             excluded[reason] += 1
         return [], level
 
-    title = _terms(listing.title)
+    title = _listing_terms(listing)
     roles = preferences.get("roles") or []
     internship = r"\b(?:intern(?:ship)?s?|co-op)\b"
     is_internship = getattr(listing, "source", "") == "Simplify Internships" or bool(
@@ -384,7 +514,7 @@ def eligible_resumes(listing, resumes, preferences, excluded=None):
     related = [
         terms
         for terms in role_terms
-        if _related(terms, title) or (is_internship and not terms)
+        if _target_role(terms, title) or (is_internship and not terms)
     ]
     if roles and not related:
         return reject("role")
@@ -404,16 +534,14 @@ def eligible_resumes(listing, resumes, preferences, excluded=None):
     details = f"{description} {listing.company} {listing.location} {listing.salary} {actual or ''}"
     if any(_contains(details, term) for term in preferences.get("dealbreakers", [])):
         return reject("dealbreaker")
-    # The two Simplify archives are curated for internships and new graduates.
-    # The original job title and explicit requirements still take precedence.
+    # A general listing in a new-grad archive is not evidence that the
+    # employer imposed a two-year maximum. Keep explicit grad/intern signals.
     hint = " Internship" if is_internship else ""
-    if getattr(listing, "source", "") == "Simplify":
-        hint = " New grad"
     level = requirement(listing.title + hint, listing.snippet)
     qualified = [r for r in resumes if level.accepts(r.months)]
     if not qualified:
         return reject("experience", level)
-    skills = _skills(description) - {
+    skills = _posting_skills(listing.title, listing.snippet) - {
         "English",
         "Leadership",
         "Training",
@@ -472,7 +600,11 @@ def best_match(listing, resumes, preferences, feedback=()) -> dict:
         )
         evidence = _normalize(f"{title} {content}")
     keywords = _terms(evidence)
-    skills = _skills(evidence)
+    skills = (
+        _skills(evidence)
+        if evidence != description
+        else _posting_skills(listing.title, listing.snippet)
+    )
     if resumes and not isinstance(resumes[0], ResumeEvidence):
         resumes = prepare_resumes(resumes)
     if not resumes:
@@ -500,11 +632,20 @@ def best_match(listing, resumes, preferences, feedback=()) -> dict:
         # No stated skills makes a title-only résumé match low confidence.
         return min(8, 5 * role + 5 * overlap)
 
-    resume = max(resumes, key=lambda item: (evidence_score(item), item.id))
+    def rank(item):
+        # The archive audience breaks ties without inventing an employer limit.
+        early_career = (
+            getattr(listing, "source", "") == "Simplify"
+            and item.months is not None
+            and item.months <= 24
+        )
+        return evidence_score(item), early_career, item.id
+
+    resume = max(resumes, key=rank)
     matched = sorted(skills & resume.skills)
     missing = sorted(skills - resume.skills)
     points, reasons, blocked = _preference_score(
-        listing, preferences or {}, title_terms, description
+        listing, preferences or {}, _listing_terms(listing), description
     )
     if matched:
         reasons.insert(0, "Your résumé mentions " + ", ".join(matched[:4]))

@@ -196,3 +196,136 @@ class ExperienceTest(unittest.TestCase):
         )
         listing.source = "Ashby"
         self.assertIsNone(recommendation(listing, resumes, internship, 1))
+
+    def test_employer_history_and_optional_bullets_are_not_minimums(self):
+        for snippet in (
+            "Our team has over 20 years of experience. 2 years of experience required.",
+            "Up to 6 months of paid parental leave. At least 2 years building software.",
+            "Preferred Qualifications\n• 7 years of experience\nRequirements\n2 years required",
+            "Nice-to-haves:\n5 years working with SQL\nYou must have 2 years of experience.",
+        ):
+            with self.subTest(snippet=snippet):
+                self.assertEqual(requirement("Developer", snippet), Requirement(24))
+        self.assertEqual(requirement("Member of Technical Staff", ""), Requirement())
+        self.assertEqual(
+            requirement("Senior Member of Technical Staff", ""),
+            Requirement(48, inferred=True),
+        )
+        self.assertEqual(requirement("SDE-2", ""), Requirement(24, inferred=True))
+        self.assertEqual(
+            requirement("SDE III", "3 years of experience"), Requirement(36)
+        )
+        self.assertEqual(
+            resume_months("Work Experience | London\nJan’2022 – Dec’2024"), 36
+        )
+
+    def test_archive_and_junior_labels_do_not_invent_a_maximum(self):
+        resumes = prepare_resumes(
+            [
+                SimpleNamespace(
+                    id=1, text="Software engineer Python, 3 years of experience"
+                )
+            ]
+        )
+        listing = SimpleNamespace(
+            title="Junior Software Developer",
+            company="Acme",
+            location="",
+            remote=False,
+            salary="",
+            source="Simplify",
+            snippet="Python",
+        )
+        prefs = {"roles": ["Software Engineer"]}
+        self.assertIsNone(
+            recommendation(listing, resumes, prefs, 1)["analysis"]["maximum_months"]
+        )
+        listing.title = "Software Engineer"
+        self.assertIsNotNone(recommendation(listing, resumes, prefs, 1))
+        for snippet in (
+            "Python. Experience: 0–2 years",
+            "Python. Minimum 4 years",
+            "Up to 2 years of experience",
+        ):
+            listing.snippet = snippet
+            self.assertIsNone(recommendation(listing, resumes, prefs, 1))
+        listing.title, listing.snippet = "New Grad Software Developer", "Python"
+        self.assertIsNone(recommendation(listing, resumes, prefs, 1))
+
+    def test_equivalent_roles_need_relevant_occupation_and_stack(self):
+        resumes = prepare_resumes(
+            [
+                SimpleNamespace(
+                    id=1,
+                    text="Software engineer full stack developer React Node.js TypeScript Python Django with 3 years experience",
+                )
+            ]
+        )
+        listing = SimpleNamespace(
+            company="Acme", location="", remote=False, salary="", source="LinkedIn"
+        )
+        for target, title, snippet, expected in (
+            ("Software engineer", "Founding Engineer", "Python Django", True),
+            (
+                "Software engineer",
+                "Product Engineer",
+                "Build React TypeScript apps.",
+                True,
+            ),
+            (
+                "Software engineer",
+                "Product Engineer",
+                "Industrial design and manufacturing",
+                False,
+            ),
+            ("Software engineer", "Software Sales Engineer", "React TypeScript", False),
+            (
+                "Software engineer",
+                "Software Engineer, Sales Platform",
+                "Python Django",
+                True,
+            ),
+            ("Software engineer", "Software Support Engineer", "Python Django", False),
+            (
+                "Software engineer",
+                "Software Engineering Manager",
+                "Python Django",
+                False,
+            ),
+            ("Software engineer", "Member of Technical Staff", "Python Django", True),
+            ("Frontend Developer", "React.js Engineer", "React TypeScript", True),
+            ("Frontend Developer", "Software Engineer", "React TypeScript", True),
+            ("React developer", "Front-end engineer", "React TypeScript", True),
+            ("Backend developer", "NodeJS Engineer", "Node.js", True),
+            (
+                "Full stack developer",
+                "MERN Stack Engineer",
+                "React Node.js TypeScript",
+                True,
+            ),
+            (
+                "Frontend software engineer",
+                "Backend Engineer",
+                "React TypeScript",
+                False,
+            ),
+            ("Frontend Developer", "Product Designer", "React TypeScript", False),
+            (
+                "Frontend Developer",
+                "React.js Engineering Intern",
+                "React TypeScript",
+                False,
+            ),
+            (
+                "Frontend Developer",
+                "Software Engineer",
+                "React TypeScript. 5 years required",
+                False,
+            ),
+        ):
+            with self.subTest(target=target, title=title, snippet=snippet):
+                listing.title, listing.snippet = title, snippet
+                match = recommendation(listing, resumes, {"roles": [target]}, 1)
+                self.assertEqual(bool(match), expected)
+                if match:
+                    self.assertGreater(match["score"], 7)

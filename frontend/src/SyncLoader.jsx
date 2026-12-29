@@ -163,6 +163,8 @@ export function SyncReport({ report, close, showRecent }) {
         <p>{checked.toLocaleString()} checked · {updated_count} qualified · {new_count} new to you</p>
         {catalog_last_24h != null && <p>{catalog_last_24h.toLocaleString()} added to the shared catalog in the last 24h.</p>}
         {feeds?.total > 0 && <p>{feeds.refreshed} {feeds.refreshed === 1 ? 'feed' : 'feeds'} refreshed · {feeds.cached} cached · {feeds.unavailable} unavailable</p>}
+        {report.social && <dl>{Object.entries(report.social).map(([site, counts]) =>
+          <div key={site}><dt>{site}</dt><dd>{counts.checked} checked · {counts.qualified} qualified</dd></div>)}</dl>}
         <h3>Background sync</h3>
         <p>{schedule_hours === 0 ? 'Built-in timer off. Automatic sync on opening is still active.'
           : 'Built-in timer checks every ' + Math.min(4, schedule_hours) + (schedule_hours === 1 ? ' hour' : ' hours') + ' while below goal.'}</p>
